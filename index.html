@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FuelLog</title>
+<meta name="theme-color" content="#1f6f4a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="FuelLog">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>FuelLog</h1>
+  <span id="pendingBadge" class="badge" hidden></span>
+</header>
+
+<main>
+  <section>
+    <h2>Vehicle</h2>
+    <div id="vehicles" class="pills"></div>
+  </section>
+
+  <section>
+    <h2>Photos</h2>
+    <div class="row">
+      <label class="btn big">Pump / receipt
+        <input id="photoReceipt" type="file" accept="image/*" capture="environment" hidden>
+      </label>
+      <label class="btn big">Dashboard
+        <input id="photoDash" type="file" accept="image/*" capture="environment" hidden>
+      </label>
+    </div>
+    <div id="framer" hidden>
+      <p class="hint">Drag a box around one number, then tap what it is.</p>
+      <canvas id="canvas"></canvas>
+      <div class="row">
+        <button data-read="odo">Mileage</button>
+        <button data-read="gal">Gallons</button>
+        <button data-read="total">Total $</button>
+      </div>
+    </div>
+    <p id="ocrStatus" class="hint"></p>
+  </section>
+
+  <section>
+    <h2>Numbers</h2>
+    <label>Odometer mileage <input id="odo" inputmode="numeric" autocomplete="off"></label>
+    <label>Gallons <input id="gal" inputmode="decimal" autocomplete="off"></label>
+    <label>Total price $ <input id="total" inputmode="decimal" autocomplete="off"></label>
+    <p id="check" class="hint"></p>
+  </section>
+
+  <section>
+    <h2>Gas station</h2>
+    <div class="row">
+      <select id="station"></select>
+      <button id="findStation" type="button">Find</button>
+    </div>
+    <input id="stationOther" placeholder="Station name" hidden>
+    <p id="stationStatus" class="hint"></p>
+  </section>
+
+  <section>
+    <h2>Notes</h2>
+    <textarea id="notes" rows="2"></textarea>
+  </section>
+
+  <button id="send" class="btn primary">Send to Dad's log</button>
+  <p id="sendStatus" class="hint center"></p>
+
+  <details>
+    <summary>More</summary>
+    <p id="pendingInfo" class="hint"></p>
+    <button id="flush" type="button">Send saved fill-ups now</button>
+    <p id="trainInfo" class="hint"></p>
+    <button id="export" type="button">Export photos for training</button>
+  </details>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
