@@ -91,7 +91,18 @@
 
   function decodeLine(digits, dots, ink, W) {
     // line top/bottom: the extremes (4, 7 and 1 have no top or bottom bar, so their boxes are shorter)
+    // line top/bottom: the extremes (4, 7 and 1 have no top or bottom bar, so their boxes are shorter)
     const top = Math.min(...digits.map(d => d.y0)), bot = Math.max(...digits.map(d => d.y1)), h = bot - top;
+    // a decimal point stuck to the digit before it: columns at the right edge with ink only at the very bottom
+    digits = digits.map(d => {
+      let x = d.x1 - 1, dotCols = 0;
+      for (; x > d.x0; x--) {
+        let low = false, high = false;
+        for (let y = top; y < bot; y++) if (ink[y * W + x]) { if (y > bot - 0.2 * h) low = true; else { high = true; break; } }
+        if (high) break; if (low) dotCols++;
+      }
+      return dotCols >= 2 && x - d.x0 > 0.15 * h ? { ...d, x1: x + 1, dot: true } : d;
+    });
     const dw = Math.max(...digits.map(d => d.x1 - d.x0));
     // Is a bar lit? Thin bars cover little area, so ask instead: along the bar's length, how much of it
     // has ink somewhere across its width? (rows for an upright bar, columns for a flat one)
@@ -126,7 +137,8 @@
         }
       }
       const nx = digits[i + 1];
-      if (nx && dots.some(p => { const cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
+      if (d.dot && nx) opts.push(['.']);
+      else if (nx && dots.some(p => { const cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
         return cx > d.x1 - 0.25 * h && cx < nx.x0 + 0.15 * h && cy > bot - 0.3 * h && cy < bot + 0.15 * h; })) opts.push(['.']);
     });
     // keep the longest stretch where every position has at least one possible digit
@@ -174,6 +186,9 @@
       const h = d.y1 - d.y0, cy = (d.y0 + d.y1) / 2;
       const row = digits.filter(e => !used.has(e) && Math.abs((e.y1 - e.y0) - h) < 0.3 * h && Math.abs((e.y0 + e.y1) / 2 - cy) < 0.3 * h)
                         .sort((a, b) => a.x0 - b.x0);
+      // a stray shape (glare, frame) must not lead a row: its height has to match the row's usual digit
+      const others = row.filter(e => e !== d).map(e => e.y1 - e.y0);
+      if (others.length >= 2 && h > 1.1 * Math.max(...others)) { used.add(d); continue; }
       // split the row where digits are far apart
       let run = [];
       const flush = () => { if (run.includes(d)) { run.forEach(e => used.add(e)); const t = run.length >= 2 ? decodeLine(run, dots.filter(p => (p.y1 - p.y0) < 0.35 * h), ink, W) : null;
@@ -226,7 +241,7 @@
     let best = null;
     for (const T of vals) for (const G of vals) for (const P of vals) {
       if (T === G || T === P || G === P) continue;
-      if (P.v < 2 || P.v > 12 || G.v < 0.3 || G.v > 80 || T.v < 1 || T.v > 400) continue;
+      if (P.v < PRICE_MIN || P.v > PRICE_MAX || G.v < 0.3 || G.v > 80 || T.v < 1 || T.v > 400) continue;
       // US pumps: total in cents (2 decimals), gallons and price per gallon to 3 decimals
       if (G.guessed || P.guessed || !/^\d+\.\d{3}$/.test(G.t) || !/^\d+\.\d{3}$/.test(P.t) || !/^\d+\.\d{2}$/.test(T.t)) continue;
       // pumps round to the cent; allow 1 cent for the gallons display's own rounding, but not for a trimmed total
