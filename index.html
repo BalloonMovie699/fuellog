@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FuelLog</title>
-<meta name="theme-color" content="#1f6f4a">
+<meta name="theme-color" content="#f2f4f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1110" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="FuelLog">
@@ -13,73 +14,103 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>FuelLog</h1>
+<header class="appbar">
+  <div class="brand">
+    <img src="icon-180.png" alt="" width="32" height="32">
+    <div>
+      <h1>FuelLog</h1>
+      <p>New fill-up</p>
+    </div>
+  </div>
   <span id="pendingBadge" class="badge" hidden></span>
 </header>
 
 <main>
-  <section>
+  <section class="card">
     <h2>Vehicle</h2>
-    <div id="vehicles" class="pills"></div>
+    <div id="vehicles" class="chips" role="radiogroup" aria-label="Vehicle"></div>
   </section>
 
-  <section>
+  <section class="card">
     <h2>Photos</h2>
-    <div class="row">
-      <label class="btn big">Pump / receipt
+    <div class="tiles">
+      <label class="tile">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7a2 2 0 0 1 2 2v15H5V5a2 2 0 0 1 2-2zM8 7h5v4H8zM4 20h13M16 9h1.5A1.5 1.5 0 0 1 19 10.5V16a1 1 0 0 0 2 0V8l-2.5-2.5"/></svg>
+        <span class="tile-title">Pump or receipt</span>
+        <span class="tile-sub">Gallons and price</span>
         <input id="photoReceipt" type="file" accept="image/*" capture="environment" hidden>
       </label>
-      <label class="btn big">Dashboard
+      <label class="tile">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 15a8.5 8.5 0 1 1 17 0M12 15l4-5M6.5 15h0M17.5 15h0M12 6.5v1.5M7 9l1 1M17 9l-1 1"/></svg>
+        <span class="tile-title">Dashboard</span>
+        <span class="tile-sub">Odometer</span>
         <input id="photoDash" type="file" accept="image/*" capture="environment" hidden>
       </label>
     </div>
     <div id="framer" hidden>
-      <p class="hint">Drag a box around one number, then tap what it is.</p>
+      <p class="hint">Drag a box around one number, then choose what it is.</p>
       <canvas id="canvas"></canvas>
-      <div class="row">
-        <button data-read="odo">Mileage</button>
-        <button data-read="gal">Gallons</button>
-        <button data-read="total">Total $</button>
+      <div class="seg">
+        <button type="button" data-read="odo">Mileage</button>
+        <button type="button" data-read="gal">Gallons</button>
+        <button type="button" data-read="total">Total</button>
       </div>
     </div>
     <p id="ocrStatus" class="hint"></p>
   </section>
 
-  <section>
-    <h2>Numbers</h2>
-    <label>Odometer mileage <input id="odo" inputmode="numeric" autocomplete="off"></label>
-    <label>Gallons <input id="gal" inputmode="decimal" autocomplete="off"></label>
-    <label>Total price $ <input id="total" inputmode="decimal" autocomplete="off"></label>
+  <section class="card">
+    <h2>Details</h2>
+    <div class="fields">
+      <label class="field">
+        <span>Odometer</span>
+        <div class="input"><input id="odo" inputmode="numeric" autocomplete="off" placeholder="0"><em>mi</em></div>
+      </label>
+      <div class="pair">
+        <label class="field">
+          <span>Gallons</span>
+          <div class="input"><input id="gal" inputmode="decimal" autocomplete="off" placeholder="0.000"><em>gal</em></div>
+        </label>
+        <label class="field">
+          <span>Total</span>
+          <div class="input"><em class="pre">$</em><input id="total" inputmode="decimal" autocomplete="off" placeholder="0.00"></div>
+        </label>
+      </div>
+    </div>
     <p id="check" class="hint"></p>
   </section>
 
-  <section>
+  <section class="card">
     <h2>Gas station</h2>
-    <div class="row">
-      <select id="station"></select>
-      <button id="findStation" type="button">Find</button>
+    <div class="station">
+      <div class="input select"><select id="station" aria-label="Gas station"></select></div>
+      <button id="findStation" type="button" class="ghost">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+        Locate
+      </button>
     </div>
-    <input id="stationOther" placeholder="Station name" hidden>
+    <div class="input" id="stationOtherWrap"><input id="stationOther" placeholder="Station name" hidden></div>
     <p id="stationStatus" class="hint"></p>
   </section>
 
-  <section>
-    <h2>Notes</h2>
-    <textarea id="notes" rows="2"></textarea>
+  <section class="card">
+    <h2>Notes <small>Optional</small></h2>
+    <div class="input"><textarea id="notes" rows="2" placeholder="Anything worth noting"></textarea></div>
   </section>
 
-  <button id="send" class="btn primary">Send to Dad's log</button>
-  <p id="sendStatus" class="hint center"></p>
-
-  <details>
-    <summary>More</summary>
+  <details class="more">
+    <summary>Saved data</summary>
     <p id="pendingInfo" class="hint"></p>
-    <button id="flush" type="button">Send saved fill-ups now</button>
+    <button id="flush" type="button" class="ghost wide">Send waiting fill-ups now</button>
     <p id="trainInfo" class="hint"></p>
-    <button id="export" type="button">Export photos for training</button>
+    <button id="export" type="button" class="ghost wide">Export photos for training</button>
   </details>
 </main>
+
+<footer class="actionbar">
+  <p id="sendStatus" class="status" aria-live="polite"></p>
+  <button id="send" class="primary">Log Fill-Up</button>
+</footer>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="app.js"></script>

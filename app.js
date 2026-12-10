@@ -58,6 +58,7 @@ async function loadPhoto(file, kind) {
   const blob = await shrink(file, 1600);
   const img = await blobToImg(blob);
   photos[kind] = { blob, img };
+  $(kind === 'receipt' ? 'photoReceipt' : 'photoDash').parentElement.classList.add('done');
   current = kind; box = null;
   $('framer').hidden = false;
   drawFramer();
@@ -257,7 +258,7 @@ async function lookupStation(lat, lon) {
       $('stationOther').hidden = !!match;
       $('stationOther').value = match ? '' : name;
       stationFound = true;
-      $('stationStatus').textContent = `Nearest: ${name}` + (match ? '' : ' (not on Dad\'s list, so it goes in as "Other" with the name in Notes)');
+      $('stationStatus').textContent = `Nearest: ${name}` + (match ? '' : ' (not on the list, so it is logged as "Other" with the name in Notes)');
     } catch (e) {
       $('stationStatus').textContent = 'Could not look up the station (no signal?). Pick it from the list.';
     }
@@ -307,7 +308,7 @@ $('send').onclick = async () => {
   const sent = navigator.onLine ? await flush() : 0;
   const left = (await getAll('queue')).length;
   $('sendStatus').textContent = left ? 'Saved on your phone. It will send by itself when you have signal.'
-                                     : (DRY_RUN ? 'Test mode: not really sent.' : 'Sent to Dad\'s log.');
+                                     : (DRY_RUN ? 'Test mode: not really sent.' : 'Fill-up logged.');
   if (sent || left) resetForm();
 };
 async function saveSamples(entry) {
@@ -319,6 +320,7 @@ async function saveSamples(entry) {
 function resetForm() {
   ['odo', 'gal', 'total', 'notes', 'stationOther'].forEach(id => $(id).value = '');
   photos = { receipt: null, dash: null }; crops = []; current = null; box = null; stationFound = false;
+  document.querySelectorAll('.tile').forEach(t => t.classList.remove('done'));
   $('framer').hidden = true; $('ocrStatus').textContent = ''; $('check').textContent = '';
   $('station').value = 'Chevron'; $('stationOther').hidden = true; $('stationStatus').textContent = '';
   vehicle = 'Jeep'; drawVehicles();
@@ -352,4 +354,4 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && na
 drawVehicles(); drawStations(); $('station').value = 'Chevron';
 updateInfo(); if (navigator.onLine) flush();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
-if (DRY_RUN) $('send').textContent = 'Send (TEST MODE, not really sent)';
+if (DRY_RUN) $('send').textContent = 'Log Fill-Up (test mode)';
