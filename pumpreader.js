@@ -127,7 +127,7 @@
                      on(frac(X(0), X(.32 - sl / 2), Y(.62), Y(.8), true)) + on(frac(X(.02 + sl / 2), X(.32 + sl / 2), Y(.2), Y(.38), true)) +
                      on(frac(X(.35), X(.65), Y(.42), Y(.58), false));
         const feat = digitFeat(ink, W, x0, x0 + dw, top, bot);
-        if (window._prTap) window._prTap.push(feat);           // training: collect every digit picture
+        if (window._prTap) window._prTap.push({ f: feat, x0, x1: x0 + dw, y0: top, y1: bot });   // training: every digit picture
         if (SEG[code]) opts.push([SEG[code]]);
         else {
           // Glare and reflections make lit bars look unlit, almost never the other way round. So the real digit
@@ -301,7 +301,8 @@
     for (const T of vals) for (const G of vals) {
       if (T === G || G.guessed || G.model || T.model || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
       const r = T.v / G.v;
-      if (r < PRICE_MIN || r > PRICE_MAX || T.cy >= G.cy || T.h < 0.9 * G.h) continue;
+      // (total and gallons must be two different rows: 14.03 and 4.033 can both be misreads of one row 14.033)
+      if (r < PRICE_MIN || r > PRICE_MAX || G.cy - T.cy < 0.6 * G.h || T.h < 0.9 * G.h) continue;
       // a lost first digit still gives a believable price (38.07/7.519 -> 8.07/1.519), so without a price on
       // screen only trust ordinary fill-ups: $10 or more and 2 gallons or more
       if (T.v < 10 || G.v < 2) continue;

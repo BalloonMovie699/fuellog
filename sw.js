@@ -1,5 +1,5 @@
 // Offline support: keep the app and the free reader on the phone so it opens at the pump with no signal.
-const CACHE = 'fuellog-v14';
+const CACHE = 'fuellog-v15';
 const SHELL = ['./', 'index.html', 'style.css', 'digitmodel.js', 'pumpreader.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
