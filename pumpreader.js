@@ -91,7 +91,7 @@
 
   function decodeLine(digits, dots, ink, W) {
     // line top/bottom: the extremes (4, 7 and 1 have no top or bottom bar, so their boxes are shorter)
-    // line top/bottom: the extremes (4, 7 and 1 have no top or bottom bar, so their boxes are shorter)
+    if (window._prTap) window._prTap.push('|');                  // training: a new line starts
     const top = Math.min(...digits.map(d => d.y0)), bot = Math.max(...digits.map(d => d.y1)), h = bot - top;
     // a decimal point stuck to the digit before it: columns at the right edge with ink only at the very bottom
     digits = digits.map(d => {
@@ -113,10 +113,10 @@
       else for (let x = x0; x < x1; x++) { n++; for (let y = y0; y < y1; y++) if (ink[y * W + x]) { k++; break; } }
       return n ? k / n : 0; };
     // each position gets its digit, or (if glare hid a bar) the few digits it could be
-    const opts = [];
+    const opts = []; let modelPicked = false;
     digits.forEach((d, i) => {
       const w = d.x1 - d.x0;
-      if (w < 0.45 * dw) opts.push(['1']);
+      if (w < 0.45 * dw) { opts.push(['1']); if (window._prTap) window._prTap.push(null); }
       else {
         let x0 = d.x0; if (w < 0.85 * dw) x0 = d.x1 - dw;
         const X = t => x0 + dw * t, Y = t => top + h * t, on = f => f > 0.55 ? '1' : '0';
@@ -126,6 +126,8 @@
                      on(frac(X(.66 - sl / 2), X(.98), Y(.62), Y(.8), true)) + on(frac(X(.35 - sl), X(.65 - sl), Y(.84), Y(1), false)) +
                      on(frac(X(0), X(.32 - sl / 2), Y(.62), Y(.8), true)) + on(frac(X(.02 + sl / 2), X(.32 + sl / 2), Y(.2), Y(.38), true)) +
                      on(frac(X(.35), X(.65), Y(.42), Y(.58), false));
+        const feat = digitFeat(ink, W, x0, x0 + dw, top, bot);
+        if (window._prTap) window._prTap.push(feat);           // training: collect every digit picture
         if (SEG[code]) opts.push([SEG[code]]);
         else {
           // Glare and reflections make lit bars look unlit, almost never the other way round. So the real digit
@@ -133,7 +135,13 @@
           const near = Object.entries(SEG).filter(([k]) => [...code].every((c, j) => c === '0' || k[j] === '1'))
             .map(([k, v]) => [v, [...k].filter((c, j) => c !== code[j]).length])
             .filter(([, n]) => n <= 2).sort((a, b) => a[1] - b[1]).map(([v]) => v);
-          opts.push([...new Set(near)].slice(0, 3));
+          let cand = [...new Set(near)];
+          // our trained digit model puts the likeliest first. It only ranks, never decides: trained on made-up
+          // digits it is still too often confidently wrong on real ones (10 Dec 2026). To let it decide, set
+          // modelPicked here; readPumpScreen then trusts such digits only when all three numbers add up.
+          const p = predict(feat);
+          if (p && cand.length > 1) cand.sort((a, b) => p[b] - p[a]);
+          opts.push(cand.slice(0, 3));
         }
       }
       const nx = digits[i + 1];
@@ -149,7 +157,28 @@
     if (!runs.length) return null;
     let texts = [''];
     for (const o of runs[0]) texts = texts.flatMap(t => o.map(c => t + c)).slice(0, 12);
-    return { text: texts[0], alts: texts.length > 1 ? texts : null };
+    return { text: texts[0], alts: texts.length > 1 ? texts : null, model: modelPicked };
+  }
+  // Our own trained digit model (digitmodel.js): looks at the digit as a small 12 x 20 picture
+  const FW = 12, FH = 20;
+  function digitFeat(ink, W, x0, x1, y0, y1) {
+    const f = new Float32Array(FW * FH), cw = (x1 - x0) / FW, ch = (y1 - y0) / FH;
+    for (let j = 0; j < FH; j++) for (let i = 0; i < FW; i++) {
+      const ya = Math.floor(y0 + j * ch), yb = Math.max(ya + 1, Math.floor(y0 + (j + 1) * ch));
+      const xa = Math.floor(x0 + i * cw), xb = Math.max(xa + 1, Math.floor(x0 + (i + 1) * cw));
+      let k = 0, n = 0;
+      for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) { n++; if (x >= 0 && x < W && ink[y * W + x]) k++; }
+      f[j * FW + i] = n ? k / n : 0;
+    }
+    return f;
+  }
+  function predict(f) {                                   // -> probabilities for 0..9, or null if no model
+    const M = window.DIGIT_MODEL; if (!M) return null;
+    const nh = M.b1.length, h = new Float32Array(nh);
+    for (let j = 0; j < nh; j++) { let s = M.b1[j]; for (let i = 0; i < f.length; i++) s += M.w1[j * f.length + i] * f[i]; h[j] = s > 0 ? s : 0; }
+    const o = []; for (let k = 0; k < 10; k++) { let s = M.b2[k]; for (let j = 0; j < nh; j++) s += M.w2[k * nh + j] * h[j]; o.push(s); }
+    const mx = Math.max(...o), e = o.map(v => Math.exp(v - mx)), z = e.reduce((a, b) => a + b, 0);
+    return e.map(v => v / z);
   }
   const median = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
@@ -192,7 +221,7 @@
       // split the row where digits are far apart
       let run = [];
       const flush = () => { if (run.includes(d)) { run.forEach(e => used.add(e)); const t = run.length >= 2 ? decodeLine(run, dots.filter(p => (p.y1 - p.y0) < 0.35 * h), ink, W) : null;
-        if (t) lines.push({ text: t.text, alts: t.alts, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2 }); } run = []; };
+        if (t) lines.push({ text: t.text, alts: t.alts, model: t.model, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2 }); } run = []; };
       for (const e of row) { if (run.length && e.x0 - run[run.length - 1].x1 > 1.1 * h) flush(); run.push(e); }
       flush(); used.add(d);
     }
@@ -200,7 +229,7 @@
   }
 
   // try light and dark digits, and a few straightening angles; keep whichever reads the most digits
-  window._pr = { grayOf, binarize, components, mergeDigits, numbersIn };     // for testing
+  window._pr = { digitFeat, predict, grayOf, binarize, components, mergeDigits, numbersIn };     // for testing
   const score = l => l.reduce((s, x) => s + x.text.length, 0);
   const ANGLES = [0, -4, 4, -8, 8, -12, 12];
   function* readings(img, box) {                                   // every angle x light/dark digits
@@ -223,21 +252,25 @@
   // digit almost never still satisfies the sum, so a match is trustworthy. Also tries a missing decimal point.
   window.readPumpScreen = function (img) {
     const seen = new Map();                                         // text -> {count, h}
-    let found = null;
+    let found = null; const snaps = [];
     for (const lines of readings(img, null)) {
       for (const l of lines) {
-        const add = (t, guessed) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, cy: l.cy, guessed };
-          e.count++; e.h = Math.max(e.h, l.h); if (!guessed) e.guessed = false; seen.set(t, e); };
-        if (l.alts) l.alts.forEach(a => add(a, true)); else add(l.text, false);
+        const add = (t, guessed, model) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, cy: l.cy, guessed, model };
+          e.count++; e.h = Math.max(e.h, l.h); if (!guessed) e.guessed = false; if (!model) e.model = false; seen.set(t, e); };
+        if (l.alts) l.alts.forEach(a => add(a, true)); else add(l.text, false, l.model);
         // a stray mark next to the total can read as an extra 1: also try it without its first / last digit
         if (l.text.length >= 5) { add(l.text.slice(0, -1).replace(/\.$/, ''), true); add(l.text.slice(1).replace(/^\./, ''), true); }
       }
-      found = solve([...seen.values()]);
+      snaps.push([...seen.values()].map(e => ({ ...e })));
+      found = solve(snaps[snaps.length - 1], false);
       if (found) return found;                                      // stop at the first angle that adds up
     }
+    // no three numbers added up at any angle: only now try the screen-without-price rule, growing the readings
+    // one angle at a time as before (the first time exactly one total/gallons pair fits)
+    for (const v of snaps) { found = solve(v, true); if (found) return found; }
     return null;
   };
-  function solve(vals) {
+  function solve(vals, final) {
     let best = null;
     for (const T of vals) for (const G of vals) for (const P of vals) {
       if (T === G || T === P || G === P) continue;
@@ -247,25 +280,26 @@
       // pumps round to the cent; allow 1 cent for the gallons display's own rounding, but not for a trimmed total
       const off = Math.abs(Math.round(G.v * P.v * 100) / 100 - T.v);
       if (off > (T.guessed ? 0.001 : 0.011)) continue;
-      const sc = T.count + G.count + P.count + (T.h + G.h) / 100 - (T.guessed ? 3 : 0) - (off > 0.001 ? 1 : 0);
+      const sc = T.count + G.count + P.count + (T.h + G.h) / 100 - (T.guessed ? 3 : 0) - (off > 0.001 ? 1 : 0)
+               + (G.h > 1.1 * P.h ? 5 : 0) + (G.cy < P.cy ? 3 : 0);
       if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc };
     }
     if (best) return best;
     // price only partly read (e.g. "5.06" of 5.063): total / gallons must start with what was read
     for (const T of vals) for (const G of vals) {
-      if (T === G || T.guessed || G.guessed || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
+      if (T === G || T.guessed || G.guessed || T.model || G.model || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
       const r = T.v / G.v; if (r < 2 || r > 12 || G.v < 0.3 || T.v > 400) continue;
       const P = vals.find(p => p !== T && p !== G && !p.guessed && p.t.length >= 4 && p.t.includes('.') && r.toFixed(3).startsWith(p.t));
       if (!P) continue;
       const sc = T.count + G.count + (T.h + G.h) / 100 - 2;
       if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc };
     }
-    if (best) return best;
+    if (best || !final) return best;
     // Screens that show only total and gallons (no price): total above gallons, cents and 3-decimal gallons,
     // and total / gallons a believable price. If more than one reading fits, it is not sure: answer nothing.
     const fits = [];
     for (const T of vals) for (const G of vals) {
-      if (T === G || G.guessed || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
+      if (T === G || G.guessed || G.model || T.model || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
       const r = T.v / G.v;
       if (r < PRICE_MIN || r > PRICE_MAX || T.cy >= G.cy || T.h < 0.9 * G.h) continue;
       // a lost first digit still gives a believable price (38.07/7.519 -> 8.07/1.519), so without a price on
@@ -274,7 +308,7 @@
       fits.push({ T, G });
     }
     // readings with no doubtful digit win over ones that needed a guess; among the winners, only one may fit
-    const sure = fits.filter(f => !f.T.guessed), use = sure.length ? sure : fits;
+    const sure = fits.filter(f => !f.T.guessed && !f.T.model), use = sure.length ? sure : fits;
     const pairs = new Set(use.map(f => f.T.t + '|' + f.G.t));
     if (pairs.size === 1) { const { T, G } = use[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0 }; }
     return null;
