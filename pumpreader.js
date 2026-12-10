@@ -143,7 +143,19 @@
 
   function numbersIn(ink, W, H, whole) {
     // in a whole photo a digit is never a big part of the picture: drop frames, edges and shadows
-    const maxW = whole ? 0.25 * W : 0.6 * W, maxH = whole ? 0.25 * H : 0.95 * H;
+    // (a close-up of just the screen can have digits half the picture tall)
+    const maxW = whole ? 0.25 * W : 0.6 * W, maxH = whole ? 0.55 * H : 0.95 * H;
+    // erase long straight lines (the screen's frame): a digit touching the frame would otherwise be lost with it
+    if (whole) {
+      ink = new Uint8Array(ink);
+      const longV = 0.35 * H, longH = 0.3 * W;
+      for (let x = 0; x < W; x++) for (let y = 0; y < H;) {
+        if (!ink[y * W + x]) { y++; continue; } let e = y; while (e < H && ink[e * W + x]) e++;
+        if (e - y > longV) for (let k = y; k < e; k++) ink[k * W + x] = 0; y = e; }
+      for (let y = 0; y < H; y++) for (let x = 0; x < W;) {
+        if (!ink[y * W + x]) { x++; continue; } let e = x; while (e < W && ink[y * W + e]) e++;
+        if (e - x > longH) for (let k = x; k < e; k++) ink[y * W + k] = 0; x = e; }
+    }
     // thicken ink by 2 pixels so the bars of one digit (and hollow-looking bars) join into one piece
     const thick = new Uint8Array(W * H);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (ink[y * W + x])
@@ -160,7 +172,7 @@
     for (const d of [...digits].sort((a, b) => (b.y1 - b.y0) - (a.y1 - a.y0))) {
       if (used.has(d)) continue;
       const h = d.y1 - d.y0, cy = (d.y0 + d.y1) / 2;
-      const row = digits.filter(e => !used.has(e) && Math.abs((e.y1 - e.y0) - h) < 0.25 * h && Math.abs((e.y0 + e.y1) / 2 - cy) < 0.3 * h)
+      const row = digits.filter(e => !used.has(e) && Math.abs((e.y1 - e.y0) - h) < 0.3 * h && Math.abs((e.y0 + e.y1) / 2 - cy) < 0.3 * h)
                         .sort((a, b) => a.x0 - b.x0);
       // split the row where digits are far apart
       let run = [];
