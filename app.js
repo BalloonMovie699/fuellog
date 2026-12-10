@@ -55,7 +55,7 @@ function drawVehicles() {
 // ---------- photos + framing ----------
 async function loadPhoto(file, kind) {
   if (!file) return;
-  const blob = await shrink(file, 1600);
+  const blob = await shrink(file, 2400);                // enough detail for small receipt print
   const img = await blobToImg(blob);
   photos[kind] = { blob, img };
   $(kind === 'receipt' ? 'photoReceipt' : 'photoDash').parentElement.classList.add('done');
@@ -108,31 +108,140 @@ function worker() {
   if (!workerP) workerP = Tesseract.createWorker('eng');
   return workerP;
 }
-// crop, enlarge, black-on-white: helps a lot with glowing pump digits
-function prepare(img, b) {
+// Clean up a photo (or a boxed part of it) before reading. Modes:
+//  'gray'   - just enlarged grayscale (the reader does its own clean-up)
+//  'local'  - black/white judged against each spot's surroundings: copes with shadows, glare, uneven light
+//  'joined' - 'local' plus thickening, so the separate bars of pump/LCD digits join into whole digits
+// Light-on-dark screens are flipped to dark-on-light automatically.
+function prepare(img, b, mode = 'local', targetH = 120) {
   b = b || { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight };
-  const scale = Math.max(1, Math.min(4, 120 / b.h));
-  const c = document.createElement('canvas');
-  c.width = Math.round(b.w * scale); c.height = Math.round(b.h * scale);
-  const g = c.getContext('2d');
-  g.drawImage(img, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
-  const d = g.getImageData(0, 0, c.width, c.height), p = d.data;
-  const hist = new Array(256).fill(0); let sum = 0;
-  for (let i = 0; i < p.length; i += 4) { const v = (p[i] * 299 + p[i + 1] * 587 + p[i + 2] * 114) / 1000 | 0; p[i] = v; hist[v]++; sum += v; }
-  const n = p.length / 4, t = otsu(hist, n), dark = sum / n < 110; // dark screen with light digits -> invert
-  for (let i = 0; i < p.length; i += 4) { let v = p[i] > t ? 255 : 0; if (dark) v = 255 - v; p[i] = p[i + 1] = p[i + 2] = v; }
-  g.putImageData(d, 0, 0);
-  return c;
-}
-function otsu(h, n) {
-  let sum = 0; for (let i = 0; i < 256; i++) sum += i * h[i];
-  let sB = 0, wB = 0, best = 0, t = 127;
-  for (let i = 0; i < 256; i++) {
-    wB += h[i]; if (!wB) continue; const wF = n - wB; if (!wF) break;
-    sB += i * h[i]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) ** 2;
-    if (v > best) { best = v; t = i; }
+  const scale = Math.max(1, Math.min(4, targetH / b.h));
+  const W = Math.round(b.w * scale), H = Math.round(b.h * scale);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(img, b.x, b.y, b.w, b.h, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H), p = d.data, n = W * H;
+  const gray = new Float32Array(n);
+  for (let i = 0; i < n; i++) gray[i] = p[4 * i] * .299 + p[4 * i + 1] * .587 + p[4 * i + 2] * .114;
+  let out = new Uint8Array(n);
+  if (mode === 'gray') {
+    let lo = 255, hi = 0; for (const v of gray) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    const k = 255 / Math.max(1, hi - lo);
+    for (let i = 0; i < n; i++) out[i] = (gray[i] - lo) * k;           // stretch contrast
+    if (targetH > 0 && lightInk(gray)) for (let i = 0; i < n; i++) out[i] = 255 - out[i];
+  } else {
+    // local mean via an integral image
+    const I = new Float64Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) { let row = 0;
+      for (let x = 0; x < W; x++) { row += gray[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row; } }
+    const r = Math.max(8, Math.round(Math.min(W, H) / (targetH ? 8 : 40)));  // whole receipt: small neighbourhoods
+    // Boxed number: the digits are the minority, so if the brighter half of the picture is the smaller one,
+    // the digits are light on a dark screen. Whole receipt: always dark print on paper.
+    const light = targetH > 0 && lightInk(gray);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1), y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+      const s = I[y1 * (W + 1) + x1] - I[y0 * (W + 1) + x1] - I[y1 * (W + 1) + x0] + I[y0 * (W + 1) + x0];
+      const m = s / ((x1 - x0) * (y1 - y0)), v = gray[y * W + x];
+      out[y * W + x] = (light ? v > m + 10 : v < m - 10) ? 0 : 255;    // ink stands out from its surroundings
+    }
+    if (mode === 'joined') {                                             // thicken ink to bridge segment gaps
+      const k = Math.max(1, Math.round(H / 40));
+      const t = new Uint8Array(out);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (t[y * W + x]) { for (let dy = -k; dy <= k && out[y * W + x]; dy++) for (let dx = -k; dx <= k; dx++) {
+          const yy = y + dy, xx = x + dx;
+          if (yy >= 0 && yy < H && xx >= 0 && xx < W && !t[yy * W + xx]) { out[y * W + x] = 0; break; } } }
+      }
+    }
   }
-  return t;
+  for (let i = 0; i < n; i++) { p[4 * i] = p[4 * i + 1] = p[4 * i + 2] = out[i]; p[4 * i + 3] = 255; }
+  g.putImageData(d, 0, 0);
+  // white margin: the reader does much better when text does not touch the edge
+  const m = Math.round(H * 0.15) + 10, c2 = document.createElement('canvas');
+  c2.width = W + 2 * m; c2.height = H + 2 * m;
+  const g2 = c2.getContext('2d'); g2.fillStyle = '#fff'; g2.fillRect(0, 0, c2.width, c2.height); g2.drawImage(c, m, m);
+  return c2;
+}
+function lightInk(gray) {                       // Otsu split into dark/bright; bright smaller => light digits
+  const h = new Array(256).fill(0); for (const v of gray) h[v | 0]++;
+  const n = gray.length; let sum = 0; for (let i = 0; i < 256; i++) sum += i * h[i];
+  let sB = 0, wB = 0, best = -1, t = 127;
+  for (let i = 0; i < 256; i++) { wB += h[i]; if (!wB) continue; const wF = n - wB; if (!wF) break;
+    sB += i * h[i]; const v = wB * wF * (sB / wB - (sum - sB) / wF) ** 2; if (v > best) { best = v; t = i; } }
+  let bright = 0; for (const v of gray) if (v > t) bright++;
+  return bright < n / 2;
+}
+
+// Our own reader for pump/LCD digits (the blocky 8-shaped kind). The general reader is bad at these,
+// so look at each digit's 7 bars directly and decode which are lit.
+const SEG = { '1111110': '0', '0110000': '1', '1101101': '2', '1111001': '3', '0110011': '4', '1011011': '5',
+              '1011111': '6', '1110000': '7', '1110010': '7', '1111111': '8', '1111011': '9', '0011111': '6', '1110011': '9' };
+function readSevenSeg(img, b) {
+  const c = prepare(img, b, 'local', 120), W = c.width, H = c.height;
+  const px = c.getContext('2d').getImageData(0, 0, W, H).data;
+  const ink = (x, y) => px[4 * (y * W + x)] < 128;
+  // main band of rows that contain ink
+  const rows = []; for (let y = 0; y < H; y++) { let k = 0; for (let x = 0; x < W; x++) if (ink(x, y)) k++; rows.push(k); }
+  let best = [0, 0], s = -1;
+  for (let y = 0; y <= H; y++) { const on = y < H && rows[y] > 1;
+    if (on && s < 0) s = y; if (!on && s >= 0) { if (y - s > best[1] - best[0]) best = [s, y]; s = -1; } }
+  const [top, bot] = best, dh = bot - top;
+  if (dh < 20) return null;
+  // split into blobs by empty columns inside the band
+  const cols = []; for (let x = 0; x < W; x++) { let k = 0; for (let y = top; y < bot; y++) if (ink(x, y)) k++; cols.push(k); }
+  const blobs = []; s = -1;
+  for (let x = 0; x <= W; x++) { const on = x < W && cols[x] > 0;
+    if (on && s < 0) s = x; if (!on && s >= 0) { blobs.push([s, x]); s = -1; } }
+  const frac = (x0, x1, y0, y1) => { let k = 0, n = 0;
+    for (let y = Math.round(y0); y < Math.round(y1); y++) for (let x = Math.round(x0); x < Math.round(x1); x++) { n++; if (ink(x, y)) k++; }
+    return n ? k / n : 0; };
+  // full digit width = widest blob; a digit with no left bars (like 7) is lined up on the right
+  const digitW = Math.max(0, ...blobs.map(([a, z]) => z - a).filter(w => w < dh));
+  let out = '';
+  for (let [x0, x1] of blobs) {
+    const w = x1 - x0;
+    let y0 = bot, y1 = top; for (let y = top; y < bot; y++) for (let x = x0; x < x1; x++) if (ink(x, y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1); break; }
+    if (y1 - y0 < dh * 0.3) { if (y0 > top + dh * 0.6 && w < dh * 0.3) out += '.'; continue; }   // decimal point / specks
+    if (w < dh * 0.25) { out += '1'; continue; }                                                 // narrow = 1
+    if (w < digitW * 0.85) x0 = x1 - digitW;
+    y0 = top; y1 = bot; const h = dh;
+    const dw = x1 - x0, X = t => x0 + dw * t, Y = t => y0 + h * t, on = f => f > 0.35 ? '1' : '0';
+    const code = on(frac(X(.3), X(.7), Y(0), Y(.14))) + on(frac(X(.75), X(1), Y(.2), Y(.4))) +
+                 on(frac(X(.75), X(1), Y(.6), Y(.8))) + on(frac(X(.3), X(.7), Y(.86), Y(1))) +
+                 on(frac(X(0), X(.25), Y(.6), Y(.8))) + on(frac(X(0), X(.25), Y(.2), Y(.4))) +
+                 on(frac(X(.3), X(.7), Y(.43), Y(.57)));
+    out += SEG[code] || '?';
+  }
+  readSevenSeg.last = out;                                                              // for testing
+  out = out.replace(/^\.+|\.+$/g, '');
+  return /^\d+(\.\d+)?$/.test(out) && out.replace('.', '').length >= 2 ? out : null;
+}
+
+// Read one boxed number: try our LCD reader, then the general reader with several clean-ups,
+// and keep the most confident reading that is a sensible number.
+async function readNumber(img, b, field) {
+  const plausibleFor = val => field === 'odo' ? /^\d{3,7}$/.test(val)
+                     : field === 'gal' ? +val > 0.2 && +val < 80 : +val > 1 && +val < 500;
+  let seg = null; try { seg = readSevenSeg(img, b); } catch (e) {}
+  if (seg && field === 'odo') seg = seg.split('.')[0];
+  if (seg && plausibleFor(seg)) return seg;
+  const w = await worker();
+  await w.setParameters({ tessedit_char_whitelist: '0123456789.', tessedit_pageseg_mode: '7' });
+  let best = null;
+  for (const mode of ['local', 'joined', 'gray']) {
+    const { data } = await w.recognize(prepare(img, b, mode));
+    const nums = data.text.replace(/\s+/g, '').match(/\d+(\.\d+)?/g) || [];
+    let val = nums.sort((a, z) => z.length - a.length)[0];
+    if (!val) continue;
+    if (field === 'odo') val = val.split('.')[0];
+    const plausible = field === 'odo' ? val.length >= 3 && val.length <= 7
+                    : field === 'gal' ? +val > 0.2 && +val < 80 : +val > 1 && +val < 500;
+    const score = data.confidence + (plausible ? 40 : 0);
+    if (!best || score > best.score) best = { val, score };
+    if (plausible && data.confidence > 85) break;                       // good enough, stop early
+  }
+  return best ? best.val : '';
 }
 async function readBox(field) {
   if (!current) return;
@@ -140,11 +249,7 @@ async function readBox(field) {
   const b = box || { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight };
   $('ocrStatus').textContent = 'Reading...';
   try {
-    const w = await worker();
-    await w.setParameters({ tessedit_char_whitelist: '0123456789.,', tessedit_pageseg_mode: '7' });
-    const { data } = await w.recognize(prepare(img, b));
-    const nums = (data.text.replace(/,/g, '').match(/\d+(\.\d+)?/g) || []);
-    const val = nums.sort((a, z) => z.length - a.length)[0] || '';
+    const val = await readNumber(img, b, field);
     $(field).value = field === 'odo' ? val.split('.')[0] : val;
     $('ocrStatus').textContent = val ? `Read "${val}". Check it, fix it if wrong.` : 'Could not read that. Try a tighter box, or type it.';
     crops = crops.filter(s => s.field !== field);
@@ -164,13 +269,17 @@ async function readWholeReceipt(img) {
   try {
     const w = await worker();
     await w.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '6' });
-    const { data } = await w.recognize(prepare(img));
-    const lines = data.text.split('\n');
-    const num = s => (s.replace(/,/g, '.').match(/\d+\.\d+/g) || []).map(Number);
+    const num = s => (s.replace(/(\d),(\d{2})\b/g, '$1.$2').replace(/\s*\.\s*/g, '.').match(/\d+\.\d+/g) || []).map(Number);
     let gal = null, total = null;
-    for (const l of lines) {
-      if (gal == null && /gal|volume|vol\b/i.test(l)) gal = num(l).find(v => v > 0.5 && v < 60) ?? null;
-      if (/total|sale|amount|fuel/i.test(l)) { const m = num(l).filter(v => v > 1 && v < 400); if (m.length) total = Math.max(total || 0, ...m); }
+    for (const mode of ['local', 'gray']) {                              // second try only if something is missing
+      const { data } = await w.recognize(prepare(img, null, mode, 0));
+      for (const l of data.text.split('\n')) {
+        const isPrice = /price|\/\s*gal|per\s*gal|ppg|\$\s*\/|@/i.test(l);
+        if (gal == null && !isPrice && /ga[l1i]|volume|vol\b|qty|quantity/i.test(l)) gal = num(l).find(v => v > 0.2 && v < 80) ?? null;
+        if (!isPrice && /tota[l1]|sale|amount|amt|fuel|purchase|due/i.test(l)) {
+          const m = num(l).filter(v => v > 1 && v < 500); if (m.length) total = Math.max(total || 0, ...m); }
+      }
+      if (gal != null && total != null) break;
     }
     if (gal != null && !$('gal').value) $('gal').value = gal;
     if (total != null && !$('total').value) $('total').value = total.toFixed(2);
