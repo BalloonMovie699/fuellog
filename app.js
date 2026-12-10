@@ -62,7 +62,7 @@ async function loadPhoto(file, kind) {
   current = kind; box = null;
   $('framer').hidden = false;
   drawFramer();
-  if (kind === 'receipt') { readWholeReceipt(img); if (!stationFound) findStation(); }
+  if (kind === 'receipt') { readPumpOrReceipt(img); if (!stationFound) findStation(); }
   else $('ocrStatus').textContent = 'Drag a box around the mileage, then tap "Mileage".';
 }
 function blobToImg(blob) {
@@ -223,7 +223,9 @@ function readSevenSeg(img, b) {
 async function readNumber(img, b, field) {
   const plausibleFor = val => field === 'odo' ? /^\d{3,7}$/.test(val)
                      : field === 'gal' ? +val > 0.2 && +val < 80 : +val > 1 && +val < 500;
-  let seg = null; try { seg = readSevenSeg(img, b); } catch (e) {}
+  let seg = null;
+  try { const ls = segNumbers(img, b).sort((x, y) => y.h - x.h); if (ls.length) seg = ls[0].text; } catch (e) {}
+  if (!seg || !plausibleFor(field === 'odo' ? seg.split('.')[0] : seg)) { try { seg = readSevenSeg(img, b); } catch (e) {} }
   if (seg && field === 'odo') seg = seg.split('.')[0];
   if (seg && plausibleFor(seg)) return seg;
   const w = await worker();
@@ -263,6 +265,18 @@ function cropBlob(img, b) {
   const c = document.createElement('canvas'); c.width = Math.round(b.w); c.height = Math.round(b.h);
   c.getContext('2d').drawImage(img, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
   return new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+}
+// A whole pump screen is read by our own reader; if it finds nothing, treat the photo as a receipt.
+async function readPumpOrReceipt(img) {
+  $('ocrStatus').textContent = 'Reading...';
+  await new Promise(r => setTimeout(r, 30));                     // let the message show first
+  let p = null; try { p = readPumpScreen(img); } catch (e) {}
+  if (p) {
+    $('gal').value = p.gal; $('total').value = p.total;
+    $('ocrStatus').textContent = 'Read the pump screen. Check the numbers.';
+    check(); return;
+  }
+  return readWholeReceipt(img);
 }
 async function readWholeReceipt(img) {
   $('ocrStatus').textContent = 'Reading the receipt...';

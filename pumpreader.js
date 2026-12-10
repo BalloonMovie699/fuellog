@@ -1,0 +1,209 @@
+'use strict';
+// FuelLog's own pump-screen reader (no outside service).
+// Finds every number made of 7-bar digits in a photo, then works out which is the total and which the
+// gallons using pump arithmetic: total = gallons x price per gallon.
+//
+//   segNumbers(img, box?) -> [{ text, h, cx, cy }]   every 7-bar number found (box = part of the photo)
+//   readPumpScreen(img)   -> { total, gal, ppg } or null
+
+(function () {
+  const SEG = { '1111110': '0', '0110000': '1', '1101101': '2', '1111001': '3', '0110011': '4', '1011011': '5',
+                '1011111': '6', '1110000': '7', '1110010': '7', '1111111': '8', '1111011': '9', '0011111': '6',
+                '1110011': '9', '0111110': '0', '1111100': '0', '1111010': '9', '1011110': '6' };
+
+  function grayOf(img, b, maxDim, minH, angle = 0) {
+    b = b || { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight };
+    let s = Math.min(1, maxDim / Math.max(b.w, b.h));
+    if (minH && b.h * s < minH) s = Math.min(4, minH / b.h);
+    const w0 = b.w * s, h0 = b.h * s, ca = Math.abs(Math.cos(angle)), sa = Math.abs(Math.sin(angle));
+    const W = Math.max(1, Math.round(w0 * ca + h0 * sa)), H = Math.max(1, Math.round(w0 * sa + h0 * ca));
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#808080'; g.fillRect(0, 0, W, H);
+    g.translate(W / 2, H / 2); g.rotate(angle);                    // straighten a tilted photo
+    g.drawImage(img, b.x, b.y, b.w, b.h, -w0 / 2, -h0 / 2, w0, h0);
+    const p = g.getImageData(0, 0, W, H).data, gray = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) gray[i] = p[4 * i] * .299 + p[4 * i + 1] * .587 + p[4 * i + 2] * .114;
+    return { gray, W, H };
+  }
+
+  // ink = pixels clearly brighter (light digits) or darker (dark digits) than their surroundings
+  function binarize(gray, W, H, light) {
+    const I = new Float64Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) { let row = 0;
+      for (let x = 0; x < W; x++) { row += gray[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row; } }
+    const r = Math.max(10, Math.round(Math.min(W, H) / 10)), ink = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+      for (let x = 0; x < W; x++) {
+        const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
+        const m = (I[y1 * (W + 1) + x1] - I[y0 * (W + 1) + x1] - I[y1 * (W + 1) + x0] + I[y0 * (W + 1) + x0]) / ((x1 - x0) * (y1 - y0));
+        const v = gray[y * W + x];
+        ink[y * W + x] = light ? v > m + 22 : v < m - 22;
+      }
+    }
+    return ink;
+  }
+
+  function components(ink, W, H) {
+    const seen = new Uint8Array(W * H), out = [], stack = new Int32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+      if (!ink[i] || seen[i]) continue;
+      let sp = 0, n = 0, x0 = W, x1 = 0, y0 = H, y1 = 0; stack[sp++] = i; seen[i] = 1;
+      while (sp) {
+        const j = stack[--sp], x = j % W, y = (j / W) | 0; n++;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+          const k = yy * W + xx; if (ink[k] && !seen[k]) { seen[k] = 1; stack[sp++] = k; }
+        }
+      }
+      out.push({ x0, x1: x1 + 1, y0, y1: y1 + 1, n });
+    }
+    return out;
+  }
+
+  // the separate bars of one digit sit on top of each other: join them into one box
+  function mergeDigits(parts) {
+    let boxes = parts.map(p => ({ ...p })), changed = true;
+    while (changed) {
+      changed = false;
+      boxes.sort((a, b) => a.x0 - b.x0);
+      for (let i = 0; i < boxes.length && !changed; i++) for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i], b = boxes[j];
+        if (b.x0 > a.x1) break;
+        const ov = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), minW = Math.min(a.x1 - a.x0, b.x1 - b.x0);
+        const gap = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
+        const maxH = Math.max(a.y1 - a.y0, b.y1 - b.y0);
+        if (ov >= 0.4 * minW && gap <= 0.35 * maxH) {
+          boxes[i] = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1), n: a.n + b.n };
+          boxes.splice(j, 1); changed = true; break;
+        }
+      }
+    }
+    return boxes;
+  }
+
+  function decodeLine(digits, dots, ink, W) {
+    // line top/bottom: the extremes (4, 7 and 1 have no top or bottom bar, so their boxes are shorter)
+    const top = Math.min(...digits.map(d => d.y0)), bot = Math.max(...digits.map(d => d.y1)), h = bot - top;
+    const dw = Math.max(...digits.map(d => d.x1 - d.x0));
+    // Is a bar lit? Thin bars cover little area, so ask instead: along the bar's length, how much of it
+    // has ink somewhere across its width? (rows for an upright bar, columns for a flat one)
+    const frac = (x0, x1, y0, y1, upright) => {
+      x0 = Math.max(0, Math.round(x0)); x1 = Math.min(W, Math.round(x1)); y0 = Math.round(y0); y1 = Math.round(y1);
+      let k = 0, n = 0;
+      if (upright) for (let y = y0; y < y1; y++) { n++; for (let x = x0; x < x1; x++) if (ink[y * W + x]) { k++; break; } }
+      else for (let x = x0; x < x1; x++) { n++; for (let y = y0; y < y1; y++) if (ink[y * W + x]) { k++; break; } }
+      return n ? k / n : 0; };
+    let s = '';
+    digits.forEach((d, i) => {
+      const w = d.x1 - d.x0;
+      if (w < 0.45 * dw) s += '1';
+      else {
+        let x0 = d.x0; if (w < 0.85 * dw) x0 = d.x1 - dw;
+        const X = t => x0 + dw * t, Y = t => top + h * t, on = f => f > 0.55 ? '1' : '0';
+        // sample the middle of each bar; slanted digits lean right at the top, so shift top samples right
+        const sl = 0.08;
+        const code = on(frac(X(.35 + sl), X(.65 + sl), Y(0), Y(.16), false)) + on(frac(X(.7 + sl / 2), X(1), Y(.2), Y(.38), true)) +
+                     on(frac(X(.66 - sl / 2), X(.98), Y(.62), Y(.8), true)) + on(frac(X(.35 - sl), X(.65 - sl), Y(.84), Y(1), false)) +
+                     on(frac(X(0), X(.32 - sl / 2), Y(.62), Y(.8), true)) + on(frac(X(.02 + sl / 2), X(.32 + sl / 2), Y(.2), Y(.38), true)) +
+                     on(frac(X(.35), X(.65), Y(.42), Y(.58), false));
+        s += SEG[code] || '?';      }
+      const nx = digits[i + 1];
+      if (nx && dots.some(p => { const cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
+        return cx > d.x1 - 0.25 * h && cx < nx.x0 + 0.15 * h && cy > bot - 0.3 * h && cy < bot + 0.15 * h; })) s += '.';
+    });
+    // keep the longest clean stretch of digits
+    const best = s.split('?').map(t => t.replace(/^\.+|\.+$/g, '')).filter(t => /^\d+(\.\d+)?$/.test(t))
+                  .sort((a, b) => b.length - a.length)[0];
+    return best && best.replace('.', '').length >= 2 ? best : null;
+  }
+  const median = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+
+  function numbersIn(ink, W, H) {
+    const comps = components(ink, W, H).filter(c => c.n >= 4 && (c.x1 - c.x0) < 0.6 * W && (c.y1 - c.y0) < 0.95 * H);
+    const minDigitH = Math.max(12, H * 0.025);
+    const dots = comps.filter(c => (c.x1 - c.x0) <= 40 && (c.y1 - c.y0) <= 40);
+    const digits = mergeDigits(comps.filter(c => c.n >= 6)).filter(d => {
+      const h = d.y1 - d.y0, w = d.x1 - d.x0;
+      return h >= minDigitH && w / h >= 0.06 && w / h <= 0.95;
+    });
+    const used = new Set(), lines = [];
+    for (const d of [...digits].sort((a, b) => (b.y1 - b.y0) - (a.y1 - a.y0))) {
+      if (used.has(d)) continue;
+      const h = d.y1 - d.y0, cy = (d.y0 + d.y1) / 2;
+      const row = digits.filter(e => !used.has(e) && Math.abs((e.y1 - e.y0) - h) < 0.25 * h && Math.abs((e.y0 + e.y1) / 2 - cy) < 0.3 * h)
+                        .sort((a, b) => a.x0 - b.x0);
+      // split the row where digits are far apart
+      let run = [];
+      const flush = () => { if (run.includes(d)) { run.forEach(e => used.add(e)); const t = run.length >= 2 ? decodeLine(run, dots.filter(p => (p.y1 - p.y0) < 0.35 * h), ink, W) : null;
+        if (t) lines.push({ text: t, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2 }); } run = []; };
+      for (const e of row) { if (run.length && e.x0 - run[run.length - 1].x1 > 1.1 * h) flush(); run.push(e); }
+      flush(); used.add(d);
+    }
+    return lines;
+  }
+
+  // try light and dark digits, and a few straightening angles; keep whichever reads the most digits
+  const score = l => l.reduce((s, x) => s + x.text.length, 0);
+  const ANGLES = [0, -4, 4, -8, 8, -12, 12];
+  function* readings(img, box) {                                   // every angle x light/dark digits
+    for (const deg of ANGLES) {
+      const { gray, W, H } = grayOf(img, box, 1000, box ? 160 : 0, deg * Math.PI / 180);
+      for (const light of [true, false]) yield numbersIn(binarize(gray, W, H, light), W, H);
+    }
+  }
+  window.segNumbers = function (img, box) {
+    let best = [];
+    for (const lines of readings(img, box)) {
+      if (score(lines) > score(best)) best = lines;
+      if (box && score(best) >= 3) break;
+    }
+    return best;
+  };
+
+  // Pump arithmetic: total = gallons x price, to the cent. Readings from every angle are pooled; a misread
+  // digit almost never still satisfies the sum, so a match is trustworthy. Also tries a missing decimal point.
+  window.readPumpScreen = function (img) {
+    const seen = new Map();                                         // text -> {count, h}
+    let found = null;
+    for (const lines of readings(img, null)) {
+      for (const l of lines) {
+        const add = (t, guessed) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, guessed };
+          e.count++; e.h = Math.max(e.h, l.h); seen.set(t, e); };
+        add(l.text, false);
+        // a stray mark next to the total can read as an extra 1: also try it without its first / last digit
+        if (l.text.length >= 5) { add(l.text.slice(0, -1).replace(/\.$/, ''), true); add(l.text.slice(1).replace(/^\./, ''), true); }
+      }
+      found = solve([...seen.values()]);
+      if (found) return found;                                      // stop at the first angle that adds up
+    }
+    return null;
+  };
+  function solve(vals) {
+    let best = null;
+    for (const T of vals) for (const G of vals) for (const P of vals) {
+      if (T === G || T === P || G === P) continue;
+      if (P.v < 2 || P.v > 12 || G.v < 0.3 || G.v > 80 || T.v < 1 || T.v > 400) continue;
+      // US pumps: total in cents (2 decimals), gallons and price per gallon to 3 decimals
+      if (G.guessed || P.guessed || !/^\d+\.\d{3}$/.test(G.t) || !/^\d+\.\d{3}$/.test(P.t) || !/^\d+\.\d{2}$/.test(T.t)) continue;
+      // pumps round to the cent; allow 1 cent for the gallons display's own rounding, but not for a trimmed total
+      const off = Math.abs(Math.round(G.v * P.v * 100) / 100 - T.v);
+      if (off > (T.guessed ? 0.001 : 0.011)) continue;
+      const sc = T.count + G.count + P.count + (T.h + G.h) / 100 - (T.guessed ? 3 : 0) - (off > 0.001 ? 1 : 0);
+      if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc };
+    }
+    if (best) return best;
+    // price only partly read (e.g. "5.06" of 5.063): total / gallons must start with what was read
+    for (const T of vals) for (const G of vals) {
+      if (T === G || T.guessed || G.guessed || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
+      const r = T.v / G.v; if (r < 2 || r > 12 || G.v < 0.3 || T.v > 400) continue;
+      const P = vals.find(p => p !== T && p !== G && !p.guessed && p.t.length >= 4 && p.t.includes('.') && r.toFixed(3).startsWith(p.t));
+      if (!P) continue;
+      const sc = T.count + G.count + (T.h + G.h) / 100 - 2;
+      if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc };
+    }
+    return best;
+  }
+})();
