@@ -217,28 +217,45 @@ function findStation() {
     () => { $('stationStatus').textContent = 'Location is off. Pick the station from the list.'; },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
 }
+function fetchT(url, opts = {}, ms = 12000) {      // fetch with a time limit (works on older iPhones too)
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
+  return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t));
+}
+async function fromNominatim(lat, lon) {
+  const d = 0.004, dl = d / Math.cos(lat * Math.PI / 180);   // about 400 m each way
+  const u = `https://nominatim.openstreetmap.org/search?amenity=fuel&format=jsonv2&limit=10&extratags=1&bounded=1` +
+            `&viewbox=${lon - dl},${lat + d},${lon + dl},${lat - d}`;
+  const r = await fetchT(u);
+  if (!r.ok) throw new Error('nominatim ' + r.status);
+  return (await r.json()).map(x => ({ lat: +x.lat, lon: +x.lon,
+    tags: { name: x.name, brand: x.extratags && x.extratags.brand, operator: x.extratags && x.extratags.operator } }));
+}
+async function fromOverpass(server, lat, lon) {
+  const q = `[out:json][timeout:15];nwr["amenity"="fuel"](around:400,${lat},${lon});out center tags;`;
+  const r = await fetchT(server, { method: 'POST', body: 'data=' + encodeURIComponent(q),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  if (!r.ok) throw new Error('overpass ' + r.status);
+  return ((await r.json()).elements || []).map(e => ({ lat: e.lat ?? e.center.lat, lon: e.lon ?? e.center.lon, tags: e.tags }));
+}
 async function lookupStation(lat, lon) {
     try {
-      const q = `[out:json][timeout:15];nwr["amenity"="fuel"](around:400,${lat},${lon});out center tags;`;
+      // Each source returns [{lat, lon, tags}]. Nominatim first (reliable), Overpass servers as backup.
       let els = null;
-      for (const server of OVERPASS) {                 // free public servers; try the next one if busy
-        try {
-          const r = await fetch(server, { method: 'POST', body: 'data=' + encodeURIComponent(q),
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout(12000) });
-          if (r.ok) { els = (await r.json()).elements || []; break; }
-        } catch (e) {}
+      try { els = await fromNominatim(lat, lon); } catch (e) {}
+      for (const server of OVERPASS) {
+        if (els && els.length) break;
+        try { els = await fromOverpass(server, lat, lon); } catch (e) {}
       }
       if (!els) throw new Error('no station server answered');
       if (!els.length) { $('stationStatus').textContent = 'No station found nearby. Pick it from the list.'; return; }
-      const dist = e => { const la = e.lat ?? e.center.lat, lo = e.lon ?? e.center.lon;
-        return Math.hypot(la - lat, (lo - lon) * Math.cos(lat * Math.PI / 180)); };
+      const dist = e => Math.hypot(e.lat - lat, (e.lon - lon) * Math.cos(lat * Math.PI / 180));
       els.sort((a, b) => dist(a) - dist(b));
       const t = els[0].tags || {}, name = t.brand || t.name || t.operator || 'Unknown station';
       const hay = [t.brand, t.name, t.operator].filter(Boolean).join(' ').toLowerCase();
       const match = STATIONS.find(s => s !== 'Other' && new RegExp(`\\b${s.toLowerCase()}\\b`).test(hay));
       $('station').value = match || 'Other';
       $('stationOther').hidden = !!match;
-      if (!match) $('stationOther').value = name;
+      $('stationOther').value = match ? '' : name;
       stationFound = true;
       $('stationStatus').textContent = `Nearest: ${name}` + (match ? '' : ' (not on Dad\'s list, so it goes in as "Other" with the name in Notes)');
     } catch (e) {
