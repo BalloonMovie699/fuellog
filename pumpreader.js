@@ -28,18 +28,23 @@
   }
 
   // ink = pixels clearly brighter (light digits) or darker (dark digits) than their surroundings
-  function binarize(gray, W, H, light) {
-    const I = new Float64Array((W + 1) * (H + 1));
-    for (let y = 0; y < H; y++) { let row = 0;
-      for (let x = 0; x < W; x++) { row += gray[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row; } }
-    const r = Math.max(10, Math.round(Math.min(W, H) / 10)), ink = new Uint8Array(W * H);
+  // Sauvola thresholding: compares each pixel with the brightness AND contrast around it, so reflections,
+  // shade and glare across the screen do not break the digits.
+  function binarize(gray, W, H, light, K = 0.12) {
+    const N = (W + 1) * (H + 1), I = new Float64Array(N), Q = new Float64Array(N);
+    for (let y = 0; y < H; y++) { let row = 0, row2 = 0;
+      for (let x = 0; x < W; x++) { const v = light ? 255 - gray[y * W + x] : gray[y * W + x];
+        row += v; row2 += v * v; const k = (y + 1) * (W + 1) + x + 1;
+        I[k] = I[k - W - 1] + row; Q[k] = Q[k - W - 1] + row2; } }
+    const r = Math.max(8, Math.round(Math.min(W, H) / 16)), ink = new Uint8Array(W * H);
     for (let y = 0; y < H; y++) {
       const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
       for (let x = 0; x < W; x++) {
-        const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
-        const m = (I[y1 * (W + 1) + x1] - I[y0 * (W + 1) + x1] - I[y1 * (W + 1) + x0] + I[y0 * (W + 1) + x0]) / ((x1 - x0) * (y1 - y0));
-        const v = gray[y * W + x];
-        ink[y * W + x] = light ? v > m + 22 : v < m - 22;
+        const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1), n = (x1 - x0) * (y1 - y0);
+        const a = y1 * (W + 1) + x1, b = y0 * (W + 1) + x1, c = y1 * (W + 1) + x0, d = y0 * (W + 1) + x0;
+        const m = (I[a] - I[b] - I[c] + I[d]) / n, s = Math.sqrt(Math.max(0, (Q[a] - Q[b] - Q[c] + Q[d]) / n - m * m));
+        const v = light ? 255 - gray[y * W + x] : gray[y * W + x];
+        ink[y * W + x] = s > 8 && v < m * (1 + K * (s / 128 - 1));       // flat areas (s small) are never ink
       }
     }
     return ink;
@@ -75,7 +80,7 @@
         const ov = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), minW = Math.min(a.x1 - a.x0, b.x1 - b.x0);
         const gap = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
         const maxH = Math.max(a.y1 - a.y0, b.y1 - b.y0);
-        if (ov >= 0.4 * minW && gap <= 0.35 * maxH) {
+        if (ov >= 0.4 * minW && gap <= 0.12 * maxH) {
           boxes[i] = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1), n: a.n + b.n };
           boxes.splice(j, 1); changed = true; break;
         }
@@ -96,10 +101,11 @@
       if (upright) for (let y = y0; y < y1; y++) { n++; for (let x = x0; x < x1; x++) if (ink[y * W + x]) { k++; break; } }
       else for (let x = x0; x < x1; x++) { n++; for (let y = y0; y < y1; y++) if (ink[y * W + x]) { k++; break; } }
       return n ? k / n : 0; };
-    let s = '';
+    // each position gets its digit, or (if glare hid a bar) the few digits it could be
+    const opts = [];
     digits.forEach((d, i) => {
       const w = d.x1 - d.x0;
-      if (w < 0.45 * dw) s += '1';
+      if (w < 0.45 * dw) opts.push(['1']);
       else {
         let x0 = d.x0; if (w < 0.85 * dw) x0 = d.x1 - dw;
         const X = t => x0 + dw * t, Y = t => top + h * t, on = f => f > 0.55 ? '1' : '0';
@@ -109,25 +115,46 @@
                      on(frac(X(.66 - sl / 2), X(.98), Y(.62), Y(.8), true)) + on(frac(X(.35 - sl), X(.65 - sl), Y(.84), Y(1), false)) +
                      on(frac(X(0), X(.32 - sl / 2), Y(.62), Y(.8), true)) + on(frac(X(.02 + sl / 2), X(.32 + sl / 2), Y(.2), Y(.38), true)) +
                      on(frac(X(.35), X(.65), Y(.42), Y(.58), false));
-        s += SEG[code] || '?';      }
+        if (SEG[code]) opts.push([SEG[code]]);
+        else {
+          // Glare and reflections make lit bars look unlit, almost never the other way round. So the real digit
+          // has every bar we saw lit, plus at most 2 we missed.
+          const near = Object.entries(SEG).filter(([k]) => [...code].every((c, j) => c === '0' || k[j] === '1'))
+            .map(([k, v]) => [v, [...k].filter((c, j) => c !== code[j]).length])
+            .filter(([, n]) => n <= 2).sort((a, b) => a[1] - b[1]).map(([v]) => v);
+          opts.push([...new Set(near)].slice(0, 3));
+        }
+      }
       const nx = digits[i + 1];
       if (nx && dots.some(p => { const cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
-        return cx > d.x1 - 0.25 * h && cx < nx.x0 + 0.15 * h && cy > bot - 0.3 * h && cy < bot + 0.15 * h; })) s += '.';
+        return cx > d.x1 - 0.25 * h && cx < nx.x0 + 0.15 * h && cy > bot - 0.3 * h && cy < bot + 0.15 * h; })) opts.push(['.']);
     });
-    // keep the longest clean stretch of digits
-    const best = s.split('?').map(t => t.replace(/^\.+|\.+$/g, '')).filter(t => /^\d+(\.\d+)?$/.test(t))
-                  .sort((a, b) => b.length - a.length)[0];
-    return best && best.replace('.', '').length >= 2 ? best : null;
+    // keep the longest stretch where every position has at least one possible digit
+    let runs = [[]]; for (const o of opts) { if (!o.length) runs.push([]); else runs[runs.length - 1].push(o); }
+    runs = runs.map(r => { while (r.length && r[0][0] === '.') r.shift(); while (r.length && r[r.length - 1][0] === '.') r.pop(); return r; })
+               .filter(r => r.filter(o => o[0] !== '.').length >= 2 && r.filter(o => o[0] === '.').length <= 1)
+               .sort((a, b) => b.length - a.length);
+    if (!runs.length) return null;
+    let texts = [''];
+    for (const o of runs[0]) texts = texts.flatMap(t => o.map(c => t + c)).slice(0, 12);
+    return { text: texts[0], alts: texts.length > 1 ? texts : null };
   }
   const median = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
-  function numbersIn(ink, W, H) {
-    const comps = components(ink, W, H).filter(c => c.n >= 4 && (c.x1 - c.x0) < 0.6 * W && (c.y1 - c.y0) < 0.95 * H);
+  function numbersIn(ink, W, H, whole) {
+    // in a whole photo a digit is never a big part of the picture: drop frames, edges and shadows
+    const maxW = whole ? 0.25 * W : 0.6 * W, maxH = whole ? 0.25 * H : 0.95 * H;
+    // thicken ink by 2 pixels so the bars of one digit (and hollow-looking bars) join into one piece
+    const thick = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (ink[y * W + x])
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < H && xx >= 0 && xx < W) thick[yy * W + xx] = 1; }
+    const comps = components(thick, W, H).filter(c => c.n >= 4 && (c.x1 - c.x0) < maxW && (c.y1 - c.y0) < maxH);
     const minDigitH = Math.max(12, H * 0.025);
     const dots = comps.filter(c => (c.x1 - c.x0) <= 40 && (c.y1 - c.y0) <= 40);
     const digits = mergeDigits(comps.filter(c => c.n >= 6)).filter(d => {
       const h = d.y1 - d.y0, w = d.x1 - d.x0;
-      return h >= minDigitH && w / h >= 0.06 && w / h <= 0.95;
+      return h >= minDigitH && h < maxH && w / h >= 0.06 && w / h <= 0.95;
     });
     const used = new Set(), lines = [];
     for (const d of [...digits].sort((a, b) => (b.y1 - b.y0) - (a.y1 - a.y0))) {
@@ -138,7 +165,7 @@
       // split the row where digits are far apart
       let run = [];
       const flush = () => { if (run.includes(d)) { run.forEach(e => used.add(e)); const t = run.length >= 2 ? decodeLine(run, dots.filter(p => (p.y1 - p.y0) < 0.35 * h), ink, W) : null;
-        if (t) lines.push({ text: t, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2 }); } run = []; };
+        if (t) lines.push({ text: t.text, alts: t.alts, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2 }); } run = []; };
       for (const e of row) { if (run.length && e.x0 - run[run.length - 1].x1 > 1.1 * h) flush(); run.push(e); }
       flush(); used.add(d);
     }
@@ -146,12 +173,14 @@
   }
 
   // try light and dark digits, and a few straightening angles; keep whichever reads the most digits
+  window._pr = { grayOf, binarize, components, mergeDigits, numbersIn };     // for testing
   const score = l => l.reduce((s, x) => s + x.text.length, 0);
   const ANGLES = [0, -4, 4, -8, 8, -12, 12];
   function* readings(img, box) {                                   // every angle x light/dark digits
     for (const deg of ANGLES) {
       const { gray, W, H } = grayOf(img, box, 1000, box ? 160 : 0, deg * Math.PI / 180);
-      for (const light of [true, false]) yield numbersIn(binarize(gray, W, H, light), W, H);
+      for (const light of [true, false]) for (const K of [0.2, 0.08])
+        yield numbersIn(binarize(gray, W, H, light, K), W, H, !box);
     }
   }
   window.segNumbers = function (img, box) {
@@ -170,9 +199,9 @@
     let found = null;
     for (const lines of readings(img, null)) {
       for (const l of lines) {
-        const add = (t, guessed) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, guessed };
-          e.count++; e.h = Math.max(e.h, l.h); seen.set(t, e); };
-        add(l.text, false);
+        const add = (t, guessed) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, cy: l.cy, guessed };
+          e.count++; e.h = Math.max(e.h, l.h); if (!guessed) e.guessed = false; seen.set(t, e); };
+        if (l.alts) l.alts.forEach(a => add(a, true)); else add(l.text, false);
         // a stray mark next to the total can read as an extra 1: also try it without its first / last digit
         if (l.text.length >= 5) { add(l.text.slice(0, -1).replace(/\.$/, ''), true); add(l.text.slice(1).replace(/^\./, ''), true); }
       }
@@ -204,6 +233,23 @@
       const sc = T.count + G.count + (T.h + G.h) / 100 - 2;
       if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc };
     }
-    return best;
+    if (best) return best;
+    // Screens that show only total and gallons (no price): total above gallons, cents and 3-decimal gallons,
+    // and total / gallons a believable price. If more than one reading fits, it is not sure: answer nothing.
+    const fits = [];
+    for (const T of vals) for (const G of vals) {
+      if (T === G || G.guessed || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
+      const r = T.v / G.v;
+      if (r < PRICE_MIN || r > PRICE_MAX || T.cy >= G.cy || T.h < 0.9 * G.h) continue;
+      // a lost first digit still gives a believable price (38.07/7.519 -> 8.07/1.519), so without a price on
+      // screen only trust ordinary fill-ups: $10 or more and 2 gallons or more
+      if (T.v < 10 || G.v < 2) continue;
+      fits.push({ T, G });
+    }
+    const pairs = new Set(fits.map(f => f.T.t + '|' + f.G.t));
+    if (pairs.size === 1) { const { T, G } = fits[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0 }; }
+    return null;
   }
+  // believable price per gallon for regular to premium (California, 2026); widen if prices move a lot
+  const PRICE_MIN = 3.0, PRICE_MAX = 8.5;
 })();
