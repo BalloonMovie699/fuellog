@@ -246,8 +246,10 @@
       if (T.v < 10 || G.v < 2) continue;
       fits.push({ T, G });
     }
-    const pairs = new Set(fits.map(f => f.T.t + '|' + f.G.t));
-    if (pairs.size === 1) { const { T, G } = fits[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0 }; }
+    // readings with no doubtful digit win over ones that needed a guess; among the winners, only one may fit
+    const sure = fits.filter(f => !f.T.guessed), use = sure.length ? sure : fits;
+    const pairs = new Set(use.map(f => f.T.t + '|' + f.G.t));
+    if (pairs.size === 1) { const { T, G } = use[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0 }; }
     return null;
   }
   // believable price per gallon for regular to premium (California, 2026); widen if prices move a lot
