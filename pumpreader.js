@@ -221,7 +221,8 @@
       // split the row where digits are far apart
       let run = [];
       const flush = () => { if (run.includes(d)) { run.forEach(e => used.add(e)); const t = run.length >= 2 ? decodeLine(run, dots.filter(p => (p.y1 - p.y0) < 0.35 * h), ink, W) : null;
-        if (t) lines.push({ text: t.text, alts: t.alts, model: t.model, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2 }); } run = []; };
+        if (t) lines.push({ text: t.text, alts: t.alts, model: t.model, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2,
+          x0: run[0].x0, x1: run[run.length - 1].x1 }); } run = []; };
       for (const e of row) { if (run.length && e.x0 - run[run.length - 1].x1 > 1.1 * h) flush(); run.push(e); }
       flush(); used.add(d);
     }
@@ -235,10 +236,18 @@
   function* readings(img, box) {                                   // every angle x light/dark digits
     for (const deg of ANGLES) {
       const { gray, W, H } = grayOf(img, box, 1000, box ? 160 : 0, deg * Math.PI / 180);
-      for (const light of [true, false]) for (const K of [0.2, 0.08])
-        yield numbersIn(binarize(gray, W, H, light, K), W, H, !box);
+      for (const light of [true, false]) for (const K of [0.2, 0.08]) {
+        const ls = numbersIn(binarize(gray, W, H, light, K), W, H, !box);
+        // where each number is in the original photo (undo the shrink and turn): for the on-screen preview
+        const bb = box || { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight }, sc = W / (bb.w * Math.abs(Math.cos(deg * Math.PI / 180)) + bb.h * Math.abs(Math.sin(deg * Math.PI / 180)));
+        const a = -deg * Math.PI / 180, back = (px, py) => { const dx = px - W / 2, dy = py - H / 2;
+          return [bb.x + bb.w / 2 + (dx * Math.cos(a) - dy * Math.sin(a)) / sc, bb.y + bb.h / 2 + (dx * Math.sin(a) + dy * Math.cos(a)) / sc]; };
+        for (const l of ls) l.quad = [back(l.x0, l.cy - l.h / 2), back(l.x1, l.cy - l.h / 2), back(l.x1, l.cy + l.h / 2), back(l.x0, l.cy + l.h / 2)];
+        yield ls;
+      }
     }
   }
+  window._pr.readings = readings;                                  // for testing
   window.segNumbers = function (img, box) {
     let best = [];
     for (const lines of readings(img, box)) {
@@ -256,7 +265,7 @@
     for (const lines of readings(img, null)) {
       for (const l of lines) {
         const add = (t, guessed, model) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, cy: l.cy, guessed, model };
-          e.count++; e.h = Math.max(e.h, l.h); if (!guessed) e.guessed = false; if (!model) e.model = false; seen.set(t, e); };
+          e.count++; e.h = Math.max(e.h, l.h); if (!e.quad || (!guessed && e.guessed)) e.quad = l.quad; if (!guessed) e.guessed = false; if (!model) e.model = false; seen.set(t, e); };
         if (l.alts) l.alts.forEach(a => add(a, true)); else add(l.text, false, l.model);
         // a stray mark next to the total can read as an extra 1: also try it without its first / last digit
         if (l.text.length >= 5) { add(l.text.slice(0, -1).replace(/\.$/, ''), true); add(l.text.slice(1).replace(/^\./, ''), true); }
@@ -284,7 +293,7 @@
       if (off > (T.guessed ? 0.001 : 0.011)) continue;
       const sc = T.count + G.count + P.count + (T.h + G.h) / 100 - (T.guessed ? 3 : 0) - (off > 0.001 ? 1 : 0)
                + (G.h > 1.1 * P.h ? 5 : 0) + (G.cy < P.cy ? 3 : 0);
-      if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc };
+      if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc, boxes: { total: T.quad, gal: G.quad, ppg: P.quad } };
     }
     if (best) return best;
     // price only partly read (e.g. "5.06" of 5.063): total / gallons must start with what was read
@@ -294,7 +303,7 @@
       const P = vals.find(p => p !== T && p !== G && !p.guessed && p.t.length >= 4 && p.t.includes('.') && r.toFixed(3).startsWith(p.t));
       if (!P) continue;
       const sc = T.count + G.count + (T.h + G.h) / 100 - 2;
-      if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc };
+      if (!best || sc > best.score) best = { total: (+T.t).toFixed(2), gal: G.t, ppg: P.t, score: sc, boxes: { total: T.quad, gal: G.quad, ppg: P.quad } };
     }
     if (best || !final) return best;
     // Screens that show only total and gallons (no price): total above gallons, cents and 3-decimal gallons,
@@ -321,7 +330,7 @@
     const agree = (a, b) => a.t.startsWith(b.t) || b.t.startsWith(a.t) || midOne(a.t, b.t) || midOne(b.t, a.t);
     const doubtful = X => (all || vals).some(v => v !== X && !v.guessed && !v.model && v.t.replace('.', '').length >= 3 && sameRow(v, X) && !agree(v, X));
     if (pairs.size === 1 && (doubtful(use[0].T) || doubtful(use[0].G))) return null;
-    if (pairs.size === 1) { const { T, G } = use[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0 }; }
+    if (pairs.size === 1) { const { T, G } = use[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0, boxes: { total: T.quad, gal: G.quad } }; }
     return null;
   }
   // believable price per gallon for regular to premium (California, 2026); widen if prices move a lot

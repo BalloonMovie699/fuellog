@@ -32,6 +32,7 @@ let vehicle = 'Jeep';
 let photos = { receipt: null, dash: null };  // {blob, img}
 let current = null;                          // which photo is in the framer
 let box = null;                              // selection in image pixels
+let marks = null;                            // numbers the reader found: [{quad, label}] (shown on the photo)
 let crops = [];                              // training samples for this fill-up
 
 // ---------- tiny IndexedDB wrapper ----------
@@ -78,7 +79,7 @@ async function loadPhoto(file, kind) {
   const img = await blobToImg(blob);
   photos[kind] = { blob, img };
   $(kind === 'receipt' ? 'photoReceipt' : 'photoDash').parentElement.classList.add('done');
-  current = kind; box = null;
+  current = kind; box = null; marks = null;
   $('framer').hidden = false;
   drawFramer();
   if (kind === 'receipt') { readPumpOrReceipt(img); if (!stationFound) findStation(); }
@@ -106,6 +107,40 @@ function drawFramer() {
     g.drawImage(img, box.x, box.y, box.w, box.h, box.x, box.y, box.w, box.h);
     g.strokeStyle = '#3fa877'; g.lineWidth = Math.max(3, c.width / 200);
     g.strokeRect(box.x, box.y, box.w, box.h);
+  } else if (marks && current === 'receipt') {
+    // show what the reader read, and where: a box round each number plus a label with its value
+    const lw = Math.max(3, c.width / 250), fs = Math.max(16, Math.round(c.width / 30)), gap = lw * 1.5;
+    g.font = `600 ${fs}px -apple-system, system-ui, sans-serif`; g.textBaseline = 'bottom';
+    const shapes = marks.map(m => {
+      const q = m.quad, cx = q.reduce((a, p) => a + p[0], 0) / 4, cy = q.reduce((a, p) => a + p[1], 0) / 4;
+      const hgt = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), wid = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) || 1;
+      // a straight box with the number's own size, centred where the reader found it (a slightly turned
+      // reading would otherwise draw a tilted box over straight digits)
+      const w2 = wid / 2 + 0.18 * hgt, h2 = hgt * 0.68, P = [[cx - w2, cy - h2], [cx + w2, cy - h2], [cx + w2, cy + h2], [cx - w2, cy + h2]];
+      const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+      return { P, cy, r: { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) } };
+    });
+    g.strokeStyle = '#2fd27f'; g.lineWidth = lw;
+    for (const sh of shapes) { g.beginPath(); sh.P.forEach(([x, y], k) => k ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.stroke(); }
+    // Smart labels: try spots around the outline; take the one that covers no number, no other label and stays
+    // inside the photo (or, if none is perfect, the one that covers the least)
+    const over = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    const placed = [], canvasR = { x: 0, y: 0, w: c.width, h: c.height };
+    marks.forEach((m, i) => {
+      const R = shapes[i].r, tw = g.measureText(m.label).width + fs * 0.6, th = fs * 1.35;
+      const spots = [[R.x, R.y - th - gap], [R.x, R.y + R.h + gap], [R.x + R.w - tw, R.y - th - gap], [R.x + R.w - tw, R.y + R.h + gap],
+        [R.x - tw - gap, shapes[i].cy - th / 2], [R.x + R.w + gap, shapes[i].cy - th / 2], [R.x + gap, R.y + gap]];
+      let best = null;
+      for (const [x, y] of spots) {
+        const L = { x, y, w: tw, h: th };
+        const cost = shapes.reduce((a, sh) => a + over(L, sh.r), 0) * 10 + placed.reduce((a, p) => a + over(L, p), 0) * 10 + (tw * th - over(L, canvasR)) * 5;
+        if (!best || cost < best.cost) best = { L, cost };
+        if (cost === 0) break;
+      }
+      const L = best.L; placed.push(L);
+      g.fillStyle = '#1f6f4a'; g.beginPath(); g.roundRect(L.x, L.y, L.w, L.h, fs * 0.25); g.fill();
+      g.fillStyle = '#fff'; g.fillText(m.label, L.x + fs * 0.3, L.y + L.h - fs * 0.15);
+    });
   }
 }
 (function setupDrag() {
@@ -292,7 +327,11 @@ async function readPumpOrReceipt(img) {
   let p = null; try { p = readPumpScreen(img); } catch (e) {}
   if (p) {
     $('gal').value = p.gal; $('total').value = p.total;
-    $('ocrStatus').textContent = 'Read the pump screen. Check the numbers.';
+    if (p.boxes && p.boxes.total && p.boxes.gal) {
+      marks = [{ quad: p.boxes.total, label: 'Total $' + p.total }, { quad: p.boxes.gal, label: p.gal + ' gal' }];
+      if (current === 'receipt' && !box) drawFramer();
+    }
+    $('ocrStatus').textContent = 'Read the pump screen. Check the green boxes match the numbers.';
     check(); return;
   }
   return readWholeReceipt(img);
@@ -464,7 +503,7 @@ function resetForm() {
   ['odo', 'gal', 'total', 'notes', 'stationOther'].forEach(id => $(id).value = '');
   photos = { receipt: null, dash: null }; crops = []; current = null; box = null; stationFound = false;
   document.querySelectorAll('.tile').forEach(t => t.classList.remove('done'));
-  $('framer').hidden = true; $('ocrStatus').textContent = ''; $('check').textContent = '';
+  marks = null; $('framer').hidden = true; $('ocrStatus').textContent = ''; $('check').textContent = '';
   $('station').value = 'Chevron'; $('stationOther').hidden = true; $('stationStatus').textContent = '';
   vehicle = 'Jeep'; drawVehicles();
 }
