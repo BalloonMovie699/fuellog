@@ -1,0 +1,2 @@
+// The Gas Expenses form's address, scrambled (AES-256-GCM, key from a 4-digit PIN via PBKDF2, slow on purpose). Made by setlock.html.
+window.FORM_LOCK = { salt: 'R+WfBG3YwHN+k+HdkgXEXg==', iv: 'rPltKmvaK4oXMtPu', iter: 1500000, data: 'WTxt/yhEc0NAPN0fyhjICZOK0h3dJ27mprQBQtmXZekx+/A7N5Y2blhLUOMpeuobRnMKwdlMQIAfHfZ9kOiJOvEYZIRQVWY+jCcmQtsJ2YdA288HpCQBy12aTpGhZZeM13X5ke9NyaohIMT/6HzlLZRvoz2S0RM=' };
