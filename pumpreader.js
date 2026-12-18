@@ -267,10 +267,12 @@
     }
     // no three numbers added up at any angle: only now try the screen-without-price rule, growing the readings
     // one angle at a time as before (the first time exactly one total/gallons pair fits)
-    for (const v of snaps) { found = solve(v, true); if (found) return found; }
+    window._prSeen = snaps[snaps.length - 1];                      // for testing
+    const all = snaps[snaps.length - 1] || [];
+    for (const v of snaps) { found = solve(v, true, all); if (found) return found; }
     return null;
   };
-  function solve(vals, final) {
+  function solve(vals, final, all) {
     let best = null;
     for (const T of vals) for (const G of vals) for (const P of vals) {
       if (T === G || T === P || G === P) continue;
@@ -311,9 +313,18 @@
     // readings with no doubtful digit win over ones that needed a guess; among the winners, only one may fit
     const sure = fits.filter(f => !f.T.guessed && !f.T.model), use = sure.length ? sure : fits;
     const pairs = new Set(use.map(f => f.T.t + '|' + f.G.t));
+    // a row that was read two different ways (both "sure") is doubtful: e.g. 46.29 and 76.29, or 15.249 and 5.249
+    // (a lost first digit). A reading that is the start of a longer one (19.5 / 19.50) is not a disagreement.
+    const sameRow = (a, b) => Math.abs(a.cy - b.cy) < 0.5 * Math.max(a.h, b.h);
+    // also fine: a thin 1 lost from the MIDDLE (61.18 / 61.8); a 1 lost from the front changes the amount
+    const midOne = (L, S) => { for (let i = 1; i < L.length; i++) if (L[i] === '1' && L.slice(0, i) + L.slice(i + 1) === S) return true; return false; };
+    const agree = (a, b) => a.t.startsWith(b.t) || b.t.startsWith(a.t) || midOne(a.t, b.t) || midOne(b.t, a.t);
+    const doubtful = X => (all || vals).some(v => v !== X && !v.guessed && !v.model && v.t.replace('.', '').length >= 3 && sameRow(v, X) && !agree(v, X));
+    if (pairs.size === 1 && (doubtful(use[0].T) || doubtful(use[0].G))) return null;
     if (pairs.size === 1) { const { T, G } = use[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0 }; }
     return null;
   }
   // believable price per gallon for regular to premium (California, 2026); widen if prices move a lot
-  const PRICE_MIN = 3.0, PRICE_MAX = 8.5;
+  let PRICE_MIN = 3.0, PRICE_MAX = 8.5;
+  window._pr.setPrices = (lo, hi) => { PRICE_MIN = lo; PRICE_MAX = hi; };   // testing with old photos
 })();
