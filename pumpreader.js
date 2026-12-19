@@ -69,7 +69,7 @@
   }
 
   // the separate bars of one digit sit on top of each other: join them into one box
-  function mergeDigits(parts) {
+  function mergeDigits(parts, whole) {
     let boxes = parts.map(p => ({ ...p })), changed = true;
     while (changed) {
       changed = false;
@@ -81,9 +81,11 @@
         const gap = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
         const maxH = Math.max(a.y1 - a.y0, b.y1 - b.y0);
         // two whole digits on top of each other are two rows printed close together, not one digit
-        // (the two halves of one digit are each wider than tall, so they still join)
-        const whole = r => r >= 0.3 && r <= 0.8;
-        const wholeDigit = whole((a.x1 - a.x0) / (a.y1 - a.y0)) && whole((b.x1 - b.x0) / (b.y1 - b.y0));
+        // (the two halves of one digit are each wider than tall, so they still join),
+        // so a shape that already looks like a whole digit never grows much taller by joining something
+        const isWhole = r => r >= 0.3 && r <= 0.8, mH = Math.max(a.y1, b.y1) - Math.min(a.y0, b.y0);
+        const grows = p => isWhole((p.x1 - p.x0) / (p.y1 - p.y0)) && mH > 1.6 * (p.y1 - p.y0);
+        const wholeDigit = whole && (grows(a) || grows(b));        // whole photos only (a close-up has one row)
         if (ov >= 0.4 * minW && gap <= 0.12 * maxH && !wholeDigit) {
           boxes[i] = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1), n: a.n + b.n };
           boxes.splice(j, 1); changed = true; break;
@@ -238,11 +240,24 @@
       }
       const overlaps = c => comps.some(d => c.x0 < d.x1 && d.x0 < c.x1 && c.y0 < d.y1 && d.y0 < c.y1);
       const mh = Math.max(12, H * 0.025), digitLike = c => { const h = c.y1 - c.y0, q = (c.x1 - c.x0) / h; return h >= mh && q >= 0.3 && q <= 0.8 && c.n >= 0.12 * h * (c.x1 - c.x0); };
-      comps.push(...components(thicken(rest), W, H).filter(c => fits(c) && !overlaps(c) && digitLike(c)));
+      // ... and the thin rim left round the screen: long straight lines (much longer than a digit's bar)
+      for (const c of big) {
+        const lh = 0.2 * (c.x1 - c.x0), lv = 0.2 * (c.y1 - c.y0);
+        for (let y = c.y0; y < c.y1; y++) for (let x = c.x0; x < c.x1;) {
+          if (!rest[y * W + x]) { x++; continue; } let e = x; while (e < c.x1 && rest[y * W + e]) e++;
+          if (e - x > lh) for (let k = x; k < e; k++) rest[y * W + k] = 2; x = e; }
+        for (let x = c.x0; x < c.x1; x++) for (let y = c.y0; y < c.y1;) {
+          if (!rest[y * W + x]) { y++; continue; } let e = y; while (e < c.y1 && rest[e * W + x]) e++;
+          if (e - y > lv) for (let k = y; k < e; k++) rest[k * W + x] = 2; y = e; }
+      }
+      for (let i = 0; i < W * H; i++) if (rest[i] === 2) rest[i] = 0;
+      const found = components(thicken(rest), W, H);
+      if (window._prDbgOn) window._prRescue = { big, found, rest };
+      comps.push(...found.filter(c => fits(c) && !overlaps(c) && digitLike(c)));
     }
     const minDigitH = Math.max(12, H * 0.025);
     const dots = comps.filter(c => (c.x1 - c.x0) <= 40 && (c.y1 - c.y0) <= 40);
-    const digits = mergeDigits(comps.filter(c => c.n >= 6)).filter(d => {
+    const digits = mergeDigits(comps.filter(c => c.n >= 6), whole).filter(d => {
       const h = d.y1 - d.y0, w = d.x1 - d.x0;
       return h >= minDigitH && h < maxH && w / h >= 0.06 && w / h <= 0.95;
     });
