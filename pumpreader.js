@@ -12,12 +12,13 @@
                 '1110011': '9', '0111110': '0', '1111100': '0', '1111010': '9', '1011110': '6' };
 
   function grayOf(img, b, maxDim, minH, angle = 0) {
-    b = b || { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight };
+    b = b || { x: 0, y: 0, w: img.naturalWidth || img.width, h: img.naturalHeight || img.height };
     let s = Math.min(1, maxDim / Math.max(b.w, b.h));
     if (minH && b.h * s < minH) s = Math.min(4, minH / b.h);
     const w0 = b.w * s, h0 = b.h * s, ca = Math.abs(Math.cos(angle)), sa = Math.abs(Math.sin(angle));
     const W = Math.max(1, Math.round(w0 * ca + h0 * sa)), H = Math.max(1, Math.round(w0 * sa + h0 * ca));
-    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const c = typeof document !== 'undefined' ? document.createElement('canvas') : new OffscreenCanvas(W, H);   // (helper cores have no page)
+    c.width = W; c.height = H;
     const g = c.getContext('2d', { willReadFrequently: true });
     g.fillStyle = '#808080'; g.fillRect(0, 0, W, H);
     g.translate(W / 2, H / 2); g.rotate(angle);                    // straighten a tilted photo
@@ -303,20 +304,25 @@
   const score = l => l.reduce((s, x) => s + x.text.length, 0);
   const ANGLES = [0, -4, 4, -8, 8, -12, 12];
   function* readings(img, box) {                                   // every angle x light/dark digits
-    for (const deg of ANGLES) {
+    for (const deg of ANGLES) yield* readingsAt(img, box, deg);
+  }
+  function readingsAt(img, box, deg) {                             // one angle: 4 readings (light/dark x 2 settings)
+    const sets = [];
+    {
       const { gray, W, H } = grayOf(img, box, 1000, box ? 160 : 0, deg * Math.PI / 180);
       for (const light of [true, false]) for (const K of [0.2, 0.08]) {
         const ls = numbersIn(binarize(gray, W, H, light, K), W, H, !box);
         // where each number is in the original photo (undo the shrink and turn): for the on-screen preview
-        const bb = box || { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight }, sc = W / (bb.w * Math.abs(Math.cos(deg * Math.PI / 180)) + bb.h * Math.abs(Math.sin(deg * Math.PI / 180)));
+        const bb = box || { x: 0, y: 0, w: img.naturalWidth || img.width, h: img.naturalHeight || img.height }, sc = W / (bb.w * Math.abs(Math.cos(deg * Math.PI / 180)) + bb.h * Math.abs(Math.sin(deg * Math.PI / 180)));
         const a = -deg * Math.PI / 180, back = (px, py) => { const dx = px - W / 2, dy = py - H / 2;
           return [bb.x + bb.w / 2 + (dx * Math.cos(a) - dy * Math.sin(a)) / sc, bb.y + bb.h / 2 + (dx * Math.sin(a) + dy * Math.cos(a)) / sc]; };
         for (const l of ls) l.quad = [back(l.x0, l.cy - l.h / 2), back(l.x1, l.cy - l.h / 2), back(l.x1, l.cy + l.h / 2), back(l.x0, l.cy + l.h / 2)];
-        yield ls;
+        sets.push(ls);
       }
     }
+    return sets;
   }
-  window._pr.readings = readings;                                  // for testing
+  window._pr.readings = readings; window._pr.readingsAt = readingsAt; window._pr.ANGLES = ANGLES;                                  // for testing
   window.segNumbers = function (img, box) {
     let best = [];
     for (const lines of readings(img, box)) {
@@ -329,16 +335,21 @@
   // Pump arithmetic: total = gallons x price, to the cent. Readings from every angle are pooled; a misread
   // digit almost never still satisfies the sum, so a match is trustworthy. Also tries a missing decimal point.
   window.readPumpScreen = function (img) {
-    const seen = new Map();                                         // text -> {count, h}
-    let found = null; const snaps = [];
     // our trained digit finder (finder.js) reads the whole photo first; the older bar-by-bar reading follows.
     // Its numbers still have to add up like any other reading, so it cannot make the answer less safe.
     const net = window.findDigitRows && window.FINDER_NET ? findDigitRows(img) : null;
+    return decide(img, net, readings(img, null));
+  };
+  // net = the finder's rows (or null), sets = the bar readings in order (angle by angle). Same answer whether the
+  // readings were made one after another here or side by side on the phone's other cores (readPumpScreenFast).
+  function decide(img, net, sets) {
+    const seen = new Map();                                         // text -> {count, h}
+    let found = null; const snaps = [];
     // the bar-by-bar readings measure rows on a copy shrunk to 1000 px: put the finder's rows in the same units, so
     // "was this row read two different ways?" compares like with like (the outline for the preview stays as is)
     if (net) { const s0 = Math.min(1, 1000 / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
       for (const r of net) { r.cy *= s0; r.h *= s0; r.x0 *= s0; r.x1 *= s0; } }
-    function* netThenBars() { if (net && net.length) yield net; yield* readings(img, null); }
+    function* netThenBars() { if (net && net.length) yield net; yield* sets; }
     for (const lines of netThenBars()) {
       for (const l of lines) {
         const add = (t, guessed, model) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, cy: l.cy, guessed, model };
@@ -357,6 +368,40 @@
     const all = snaps[snaps.length - 1] || [];
     for (const v of snaps) { found = solve(v, true, all); if (found) return found; }
     return null;
+  }
+
+  // The same reading, using all the phone's processor cores: the finder and each straightening angle of the
+  // bar reading run at the same time on helper cores (readerworker.js); the answer is then worked out exactly
+  // as readPumpScreen does. If helpers are not available, it falls back to readPumpScreen.
+  let pool = null, photoNo = 0;
+  function helpers() {
+    if (pool !== null) return pool;
+    try {
+      const n = Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
+      pool = Array.from({ length: n }, () => new Worker('readerworker.js'));
+    } catch (e) { pool = false; }
+    return pool;
+  }
+  function ask(w, msg) {
+    return new Promise((res, rej) => {
+      w.onmessage = e => e.data.err ? rej(new Error(e.data.err)) : res(e.data.out);
+      w.onerror = ev => { ev.preventDefault && ev.preventDefault(); rej(new Error(ev.message || 'helper failed')); };
+      w.postMessage(msg);
+    });
+  }
+  if (typeof document !== 'undefined') window.readPumpScreenFast = async function (img) {
+    const P = helpers(); if (!P || !window.createImageBitmap) return readPumpScreen(img);
+    try {
+      const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+      const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').drawImage(img, 0, 0);
+      const bmp = await createImageBitmap(c), id = ++photoNo;
+      const jobs = [...(window.FINDER_NET ? ['net'] : []), ...ANGLES], got = new Map();
+      await Promise.all(P.map(async w => {
+        let sent = false;
+        while (jobs.length) { const job = jobs.shift(); got.set(job, await ask(w, { id, bmp: sent ? null : bmp, job })); sent = true; }
+      }));
+      return decide({ naturalWidth: W, naturalHeight: H }, got.get('net') || null, ANGLES.flatMap(d => got.get(d)));
+    } catch (e) { return readPumpScreen(img); }
   };
   function solve(vals, final, all) {
     let best = null;

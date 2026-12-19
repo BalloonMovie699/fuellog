@@ -324,7 +324,7 @@ function cropBlob(img, b) {
 async function readPumpOrReceipt(img) {
   $('ocrStatus').textContent = 'Reading...';
   await new Promise(r => setTimeout(r, 30));                     // let the message show first
-  let p = null; try { p = readPumpScreen(img); } catch (e) {}
+  let p = null; try { p = await (window.readPumpScreenFast ? readPumpScreenFast(img) : readPumpScreen(img)); } catch (e) {}
   if (p) {
     $('gal').value = p.gal; $('total').value = p.total;
     if (p.boxes && p.boxes.total && p.boxes.gal) {
