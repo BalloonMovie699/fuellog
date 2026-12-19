@@ -331,7 +331,15 @@
   window.readPumpScreen = function (img) {
     const seen = new Map();                                         // text -> {count, h}
     let found = null; const snaps = [];
-    for (const lines of readings(img, null)) {
+    // our trained digit finder (finder.js) reads the whole photo first; the older bar-by-bar reading follows.
+    // Its numbers still have to add up like any other reading, so it cannot make the answer less safe.
+    const net = window.findDigitRows && window.FINDER_NET ? findDigitRows(img) : null;
+    // the bar-by-bar readings measure rows on a copy shrunk to 1000 px: put the finder's rows in the same units, so
+    // "was this row read two different ways?" compares like with like (the outline for the preview stays as is)
+    if (net) { const s0 = Math.min(1, 1000 / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+      for (const r of net) { r.cy *= s0; r.h *= s0; r.x0 *= s0; r.x1 *= s0; } }
+    function* netThenBars() { if (net && net.length) yield net; yield* readings(img, null); }
+    for (const lines of netThenBars()) {
       for (const l of lines) {
         const add = (t, guessed, model) => { const e = seen.get(t) || { t, v: +t, count: 0, h: 0, cy: l.cy, guessed, model };
           e.count++; e.h = Math.max(e.h, l.h); if (!e.quad || (!guessed && e.guessed)) e.quad = l.quad; if (!guessed) e.guessed = false; if (!model) e.model = false; seen.set(t, e); };
@@ -368,7 +376,7 @@
     // price only partly read (e.g. "5.06" of 5.063): total / gallons must start with what was read
     for (const T of vals) for (const G of vals) {
       if (T === G || T.guessed || G.guessed || T.model || G.model || !/^\d+\.\d{2}$/.test(T.t) || !/^\d+\.\d{3}$/.test(G.t)) continue;
-      const r = T.v / G.v; if (r < 2 || r > 12 || G.v < 0.3 || T.v > 400) continue;
+      const r = T.v / G.v; if (r < PRICE_MIN || r > PRICE_MAX || G.v < 0.3 || T.v > 400) continue;   // a believable price only
       const P = vals.find(p => p !== T && p !== G && !p.guessed && p.t.length >= 4 && p.t.includes('.') && r.toFixed(3).startsWith(p.t));
       if (!P) continue;
       const sc = T.count + G.count + (T.h + G.h) / 100 - 2;
