@@ -13,20 +13,32 @@ async function unlockForm(pw) {
   if (!url.startsWith('https://docs.google.com/forms/')) throw new Error('bad');
   localStorage.setItem('fuellog.formUrl', url); FORM_URL = url;
 }
-// First-time setup, after the PIN: a short speed test picks how many processor cores the reader uses on
-// THIS phone (Safari will not say). Runs once; phones that were already unlocked do it on their next open.
-async function tuneOnce() {
-  if (!window.tuneReader || window.readerTuned()) return;
-  $('tune').hidden = false;
-  try { await tuneReader(f => { $('tuneBar').style.width = Math.round(f * 100) + '%'; }); } catch (e) {}
+// First-time setup is one screen: "Checking your PIN" (slow on purpose, so PINs cannot be guessed quickly),
+// then a short speed test that picks how many processor cores the reader uses on THIS phone (Safari will not
+// say). The speed test runs after the PIN check, not alongside it, so the check does not upset the timing.
+// Phones that were unlocked before this existed get the speed test on their next open.
+function setupScreen(msg, pct) {
+  $('tune').hidden = false; $('tuneMsg').textContent = msg;
+  const bar = $('tuneBar'); bar.style.transition = pct.slow ? 'width ' + pct.slow + 's ease-out' : 'width .3s';
+  bar.style.width = (pct.to ?? pct) + '%';
+}
+async function tuneOnce(from = 0) {
+  if (!window.tuneReader || window.readerTuned()) { $('tune').hidden = true; return; }
+  setupScreen('Tuning the reader to this phone. One time only.', from);
+  try { await tuneReader(f => setupScreen('Tuning the reader to this phone. One time only.', from + f * (100 - from))); } catch (e) {}
   $('tune').hidden = true;
 }
 function showLock() {
   $('lock').hidden = false; setTimeout(() => $('lockPw').focus(), 50);
   $('lockForm').onsubmit = async e => {
-    e.preventDefault(); $('lockMsg').textContent = 'Checking…';
-    try { await unlockForm($('lockPw').value); $('lock').hidden = true; $('lockPw').value = ''; if (navigator.onLine) flush(); tuneOnce(); }
-    catch { $('lockMsg').textContent = 'Wrong PIN. Try again.'; $('lockPw').select(); }
+    e.preventDefault(); $('lockMsg').textContent = ''; $('lockPw').blur();
+    setupScreen('Checking your PIN…', 0); await new Promise(r => setTimeout(r, 30));
+    setupScreen('Checking your PIN…', { to: 25, slow: 4 });        // the check takes a few seconds; creep along meanwhile
+    try { await unlockForm($('lockPw').value); }
+    catch { $('tune').hidden = true; $('tuneBar').style.width = '0'; $('lockMsg').textContent = 'Wrong PIN. Try again.'; $('lockPw').select(); return; }
+    $('lock').hidden = true; $('lockPw').value = '';
+    if (navigator.onLine) flush();
+    await tuneOnce(25);
   };
 }
 const F = { vehicle: 'entry.2581784', odo: 'entry.2711181', gal: 'entry.2671618',
