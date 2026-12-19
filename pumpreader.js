@@ -374,26 +374,16 @@
   // bar reading run at the same time on helper cores (readerworker.js); the answer is then worked out exactly
   // as readPumpScreen does. If helpers are not available, it falls back to readPumpScreen.
   // Adapts to the phone: Safari reports only 2 cores on every iPhone (privacy), so the app measures instead.
-  // It times each reading, tries one helper more or fewer, and keeps the count that was fastest on THIS phone
-  // (remembered on the phone). Pro and budget phones, a hot phone or Low Power Mode all settle on their own best.
+  // Once, at setup (tuneReader, right after the PIN), it times a practice photo with 1, 2, 3... helpers and keeps
+  // the fastest count for THIS phone (remembered on the phone), so a Pro and a budget phone each get their own.
   // Helpers get a copy of the photo at most 3000 px across, to save memory (2000 px lost a borderline real photo in testing; 3000 px reads exactly as full size).
-  let MAXDIM = 3000; const TKEY = 'fuellog.helperTimes';
+  let MAXDIM = 3000;
   const isIOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
   const maxHelpers = () => isIOS ? 6 : Math.max(1, Math.min(7, (navigator.hardwareConcurrency || 4) - 1));   // iPhones since 2019: 6 cores
   let pool = [], photoNo = 0, broken = false;
-  function times() { try { return JSON.parse(localStorage.getItem(TKEY)) || {}; } catch (e) { return {}; } }
-  function pickCount() {
-    const t = times(), M = maxHelpers(); let best = 0;
-    for (let n = 1; n <= M; n++) if (t[n] && (!best || t[n] < t[best])) best = n;
-    if (!best) return isIOS ? 3 : M;                              // first photo: a middle guess on a phone
-    if (best < M && !t[best + 1]) return best + 1;                 // one more not tried yet: try it
-    if (best > 1 && !t[best - 1]) return best - 1;                 // one fewer not tried yet: try it
-    return best;
-  }
-  function record(n, ms) {                                         // running average, so it follows the phone's mood
-    const t = times(); t[n] = t[n] ? Math.round(0.7 * t[n] + 0.3 * ms) : Math.round(ms);
-    try { localStorage.setItem(TKEY, JSON.stringify(t)); } catch (e) {}
-  }
+  const TUNE_KEY = 'fuellog.readerTune', TUNE_V = 1;             // bump TUNE_V when the reader changes a lot
+  function tuned() { try { const t = JSON.parse(localStorage.getItem(TUNE_KEY)); return t && t.v === TUNE_V ? t : null; } catch (e) { return null; } }
+  function pickCount() { const t = tuned(); return t ? Math.min(t.best, maxHelpers()) : (isIOS ? 3 : maxHelpers()); }
   function ask(w, msg) {
     return new Promise((res, rej) => {
       w.onmessage = e => e.data.err ? rej(new Error(e.data.err)) : res(e.data.out);
@@ -404,7 +394,7 @@
   if (typeof document !== 'undefined') window.readPumpScreenFast = async function (img) {
     if (broken || typeof Worker === 'undefined' || !window.createImageBitmap) return readPumpScreen(img);
     try {
-      const t0 = performance.now(), n = window._prHelpers || pickCount(), fresh = pool.length < n;
+      const n = window._prHelpers || pickCount();
       while (pool.length < n) pool.push(new Worker('readerworker.js'));
       const W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height, k = Math.min(1, MAXDIM / Math.max(W0, H0));
       const W = Math.round(W0 * k), H = Math.round(H0 * k);
@@ -417,12 +407,39 @@
         while (jobs.length) { const job = jobs.shift(); got.set(job, await ask(w, { id, bmp: sent ? null : bmp, job })); sent = true; }
       }));
       const r = decide({ naturalWidth: W, naturalHeight: H }, got.get('net') || null, ANGLES.flatMap(d => got.get(d)));
-      if (!fresh) record(n, performance.now() - t0);               // (a helper's first start-up is not counted)
       if (r && r.boxes && k < 1) for (const q of Object.values(r.boxes)) if (q) q.forEach(p => { p[0] /= k; p[1] /= k; });
       return r;
     } catch (e) { broken = true; return readPumpScreen(img); }
   };
-  window._pr.helpers = { setMax: m => { MAXDIM = m; }, times, pickCount, maxHelpers, reset: () => localStorage.removeItem(TKEY) };   // for testing
+  // A made-up practice photo the size of a phone photo: grey screen, two rows of big dark digits, some grain.
+  function practicePhoto() {
+    const c = document.createElement('canvas'); c.width = 3000; c.height = 2250; const g = c.getContext('2d');
+    const gr = g.createLinearGradient(0, 0, 3000, 2250); gr.addColorStop(0, '#9aa39c'); gr.addColorStop(1, '#c9d1ca');
+    g.fillStyle = gr; g.fillRect(0, 0, 3000, 2250);
+    g.fillStyle = '#20251f'; g.font = 'italic bold 330px monospace'; g.fillText('39.99', 700, 900); g.fillText('10.000', 600, 1550);
+    const im = g.getImageData(0, 0, 3000, 2250), d = im.data; let r = 7;
+    for (let i = 0; i < d.length; i += 4) { r = (r * 1103515245 + 12345) & 0x7fffffff; const n = (r % 31) - 15; d[i] += n; d[i + 1] += n; d[i + 2] += n; }
+    g.putImageData(im, 0, 0); return c;
+  }
+  // One-time speed test at setup. onStep(fraction done). Returns the chosen number of helpers.
+  window.tuneReader = async function (onStep = () => {}) {
+    const M = maxHelpers(), img = practicePhoto(), ms = {};
+    const time = async n => { window._prHelpers = n; const t = performance.now(); await readPumpScreenFast(img); return performance.now() - t; };
+    const steps = M + 3; let done = 0; const step = () => onStep(++done / steps);
+    try {
+      await time(M); step();                                       // start every helper once (start-up not counted)
+      for (let n = 1; n <= M; n++) { ms[n] = await time(n); step(); }
+      const top = Object.keys(ms).sort((a, b) => ms[a] - ms[b]).slice(0, 2);
+      for (const n of top) { ms[n] = (ms[n] + await time(+n)) / 2; step(); }   // check the two best again
+    } finally { window._prHelpers = 0; }
+    // fastest; but if fewer helpers are within 5% of it, use fewer (less memory, less battery)
+    const fastest = Math.min(...Object.values(ms));
+    const best = +Object.keys(ms).filter(n => ms[n] <= fastest * 1.05).sort((a, b) => a - b)[0];
+    localStorage.setItem(TUNE_KEY, JSON.stringify({ v: TUNE_V, best, ms: Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v)])) }));
+    onStep(1); return best;
+  };
+  window.readerTuned = () => !!tuned();
+  window._pr.helpers = { setMax: m => { MAXDIM = m; }, tuned, pickCount, maxHelpers, reset: () => localStorage.removeItem(TUNE_KEY) };   // for testing
 
   function solve(vals, final, all) {
     let best = null;

@@ -127,3 +127,5 @@ button { font: inherit; }
 .lockbox .input input { text-align: center; }
 .lockbox .lockmsg { min-height: 1.3em; color: #c0392b; font-size: 14px; }
 .lockbox .input input { letter-spacing: 6px; font-size: 22px; }
+.tunetrack { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 8px; }
+.tunebar { height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width .3s; }

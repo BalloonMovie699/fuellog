@@ -13,11 +13,19 @@ async function unlockForm(pw) {
   if (!url.startsWith('https://docs.google.com/forms/')) throw new Error('bad');
   localStorage.setItem('fuellog.formUrl', url); FORM_URL = url;
 }
+// First-time setup, after the PIN: a short speed test picks how many processor cores the reader uses on
+// THIS phone (Safari will not say). Runs once; phones that were already unlocked do it on their next open.
+async function tuneOnce() {
+  if (!window.tuneReader || window.readerTuned()) return;
+  $('tune').hidden = false;
+  try { await tuneReader(f => { $('tuneBar').style.width = Math.round(f * 100) + '%'; }); } catch (e) {}
+  $('tune').hidden = true;
+}
 function showLock() {
   $('lock').hidden = false; setTimeout(() => $('lockPw').focus(), 50);
   $('lockForm').onsubmit = async e => {
     e.preventDefault(); $('lockMsg').textContent = 'Checking…';
-    try { await unlockForm($('lockPw').value); $('lock').hidden = true; $('lockPw').value = ''; if (navigator.onLine) flush(); }
+    try { await unlockForm($('lockPw').value); $('lock').hidden = true; $('lockPw').value = ''; if (navigator.onLine) flush(); tuneOnce(); }
     catch { $('lockMsg').textContent = 'Wrong PIN. Try again.'; $('lockPw').select(); }
   };
 }
@@ -537,4 +545,4 @@ drawVehicles(); drawStations(); $('station').value = 'Chevron';
 updateInfo(); if (navigator.onLine) flush();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if (DRY_RUN) $('send').textContent = 'Log Fill-Up (test mode)';
-if (!FORM_URL && !DRY_RUN) showLock();
+if (!FORM_URL && !DRY_RUN) showLock(); else setTimeout(tuneOnce, 300);
