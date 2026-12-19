@@ -80,7 +80,11 @@
         const ov = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), minW = Math.min(a.x1 - a.x0, b.x1 - b.x0);
         const gap = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
         const maxH = Math.max(a.y1 - a.y0, b.y1 - b.y0);
-        if (ov >= 0.4 * minW && gap <= 0.12 * maxH) {
+        // two whole digits on top of each other are two rows printed close together, not one digit
+        // (the two halves of one digit are each wider than tall, so they still join)
+        const whole = r => r >= 0.3 && r <= 0.8;
+        const wholeDigit = whole((a.x1 - a.x0) / (a.y1 - a.y0)) && whole((b.x1 - b.x0) / (b.y1 - b.y0));
+        if (ov >= 0.4 * minW && gap <= 0.12 * maxH && !wholeDigit) {
           boxes[i] = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1), n: a.n + b.n };
           boxes.splice(j, 1); changed = true; break;
         }
@@ -101,7 +105,16 @@
         for (let y = top; y < bot; y++) if (ink[y * W + x]) { if (y > bot - 0.2 * h) low = true; else { high = true; break; } }
         if (high) break; if (low) dotCols++;
       }
-      return dotCols >= 2 && x - d.x0 > 0.15 * h ? { ...d, x1: x + 1, dot: true } : d;
+      if (dotCols >= 2 && x - d.x0 > 0.15 * h) return { ...d, x1: x + 1, dot: true };
+      // ... or stuck to the digit after it (at its left edge)
+      // (a slanted digit's bottom corner also sticks out to the left, so the point must be followed by an empty column)
+      let xl = d.x0, leftCols = 0, gapCols = 0;
+      for (; xl < d.x1 - 1; xl++) {
+        let low = false, high = false;
+        for (let y = top; y < bot; y++) if (ink[y * W + xl]) { if (y > bot - 0.2 * h) low = true; else { high = true; break; } }
+        if (high) break; if (low) { if (gapCols) break; leftCols++; } else if (leftCols) gapCols++;
+      }
+      return leftCols >= 2 && gapCols >= 1 && d.x1 - xl > 0.15 * h ? { ...d, x0: xl, leftDot: true } : d;
     });
     const dw = Math.max(...digits.map(d => d.x1 - d.x0));
     // Is a bar lit? Thin bars cover little area, so ask instead: along the bar's length, how much of it
@@ -145,7 +158,7 @@
         }
       }
       const nx = digits[i + 1];
-      if (d.dot && nx) opts.push(['.']);
+      if ((d.dot || (nx && nx.leftDot)) && nx) opts.push(['.']);
       else if (nx && dots.some(p => { const cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
         return cx > d.x1 - 0.25 * h && cx < nx.x0 + 0.15 * h && cy > bot - 0.3 * h && cy < bot + 0.15 * h; })) opts.push(['.']);
     });
@@ -198,17 +211,42 @@
         if (e - x > longH) for (let k = x; k < e; k++) ink[y * W + k] = 0; x = e; }
     }
     // thicken ink by 2 pixels so the bars of one digit (and hollow-looking bars) join into one piece
-    const thick = new Uint8Array(W * H);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (ink[y * W + x])
-      for (let dy = -2; dy <= 2; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < H && xx >= 0 && xx < W) thick[yy * W + xx] = 1; }
-    const comps = components(thick, W, H).filter(c => c.n >= 4 && (c.x1 - c.x0) < maxW && (c.y1 - c.y0) < maxH);
+    const thicken = src => { const t = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (src[y * W + x])
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < H && xx >= 0 && xx < W) t[yy * W + xx] = 1; }
+      return t; };
+    const fits = c => c.n >= 4 && (c.x1 - c.x0) < maxW && (c.y1 - c.y0) < maxH;
+    const all = components(thicken(ink), W, H), comps = all.filter(fits);
+    // Digits touching the thick black frame round the screen (or a shadow) become part of one huge shape that is
+    // thrown away. Inside such shapes, strip the thick solid areas (digit bars are thin) and look again.
+    const big = all.filter(c => !fits(c) && c.n >= 4);
+    if (whole && big.length) {
+      const k = 7, r = k >> 1, S = new Int32Array((W + 1) * (H + 1));
+      for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += ink[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row; } }
+      const sum = (x0, y0, x1, y1) => S[y1 * (W + 1) + x1] - S[y0 * (W + 1) + x1] - S[y1 * (W + 1) + x0] + S[y0 * (W + 1) + x0];
+      const solid = new Uint8Array(W * H);                                  // centre of a k x k square that is all ink
+      for (let y = r; y < H - r; y++) for (let x = r; x < W - r; x++) if (sum(x - r, y - r, x + r + 1, y + r + 1) === k * k) solid[y * W + x] = 1;
+      const T = new Int32Array((W + 1) * (H + 1)), R = r + 2;               // grow it back (+2 px) and cut it away
+      for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += solid[y * W + x]; T[(y + 1) * (W + 1) + x + 1] = T[y * (W + 1) + x + 1] + row; } }
+      const inBig = (x, y) => big.some(c => x >= c.x0 && x < c.x1 && y >= c.y0 && y < c.y1);
+      const rest = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (!ink[y * W + x] || !inBig(x, y)) continue;
+        const x0 = Math.max(0, x - R), y0 = Math.max(0, y - R), x1 = Math.min(W, x + R + 1), y1 = Math.min(H, y + R + 1);
+        if (T[y1 * (W + 1) + x1] - T[y0 * (W + 1) + x1] - T[y1 * (W + 1) + x0] + T[y0 * (W + 1) + x0] === 0) rest[y * W + x] = 1;
+      }
+      const overlaps = c => comps.some(d => c.x0 < d.x1 && d.x0 < c.x1 && c.y0 < d.y1 && d.y0 < c.y1);
+      const mh = Math.max(12, H * 0.025), digitLike = c => { const h = c.y1 - c.y0, q = (c.x1 - c.x0) / h; return h >= mh && q >= 0.3 && q <= 0.8 && c.n >= 0.12 * h * (c.x1 - c.x0); };
+      comps.push(...components(thicken(rest), W, H).filter(c => fits(c) && !overlaps(c) && digitLike(c)));
+    }
     const minDigitH = Math.max(12, H * 0.025);
     const dots = comps.filter(c => (c.x1 - c.x0) <= 40 && (c.y1 - c.y0) <= 40);
     const digits = mergeDigits(comps.filter(c => c.n >= 6)).filter(d => {
       const h = d.y1 - d.y0, w = d.x1 - d.x0;
       return h >= minDigitH && h < maxH && w / h >= 0.06 && w / h <= 0.95;
     });
+    if (window._prDbgOn) window._prDbg = { raw: comps, digits };            // testing only
     const used = new Set(), lines = [];
     for (const d of [...digits].sort((a, b) => (b.y1 - b.y0) - (a.y1 - a.y0))) {
       if (used.has(d)) continue;
@@ -218,12 +256,28 @@
       // a stray shape (glare, frame) must not lead a row: its height has to match the row's usual digit
       const others = row.filter(e => e !== d).map(e => e.y1 - e.y0);
       if (others.length >= 2 && h > 1.1 * Math.max(...others)) { used.add(d); continue; }
+      // two digits glued together (often by a decimal point between them) make one box about twice as wide as the
+      // others in the row: cut it at its thinnest column (ignoring the bottom, where the point is)
+      const ws = row.map(e => e.x1 - e.x0).filter(w => w / h >= 0.3 && w / h <= 0.8).sort((p, q) => p - q);
+      const medW = ws.length >= 2 ? ws[ws.length >> 1] : 0;
+      const cut = e => {
+        const w = e.x1 - e.x0; if (!medW || w <= 1.6 * medW) return [e];
+        let best = -1, bestN = 1e9, yb = e.y0 + 0.8 * (e.y1 - e.y0);
+        for (let x = Math.round(e.x0 + 0.35 * medW); x < e.x1 - 0.35 * medW; x++) {
+          let n = 0; for (let y = e.y0; y < yb; y++) n += ink[y * W + x]; if (n < bestN) { bestN = n; best = x; } }
+        if (best < 0) return [e];
+        const piece = (x0, x1) => { let y0 = e.y1, y1 = e.y0;
+          for (let y = e.y0; y < e.y1; y++) for (let x = x0; x < x1; x++) if (ink[y * W + x]) { if (y < y0) y0 = y; if (y >= y1) y1 = y + 1; break; }
+          return y1 > y0 ? { x0, x1, y0, y1, n: 0, from: e.from || e } : null; };
+        return [piece(e.x0, best), piece(best + 1, e.x1)].filter(Boolean).flatMap(cut);
+      };
+      const cutRow = row.flatMap(cut);
       // split the row where digits are far apart
       let run = [];
-      const flush = () => { if (run.includes(d)) { run.forEach(e => used.add(e)); const t = run.length >= 2 ? decodeLine(run, dots.filter(p => (p.y1 - p.y0) < 0.35 * h), ink, W) : null;
+      const flush = () => { if (run.some(e => e === d || e.from === d)) { run.forEach(e => used.add(e.from || e)); const t = run.length >= 2 ? decodeLine(run, dots.filter(p => (p.y1 - p.y0) < 0.35 * h), ink, W) : null;
         if (t) lines.push({ text: t.text, alts: t.alts, model: t.model, h, cy, cx: (run[0].x0 + run[run.length - 1].x1) / 2,
           x0: run[0].x0, x1: run[run.length - 1].x1 }); } run = []; };
-      for (const e of row) { if (run.length && e.x0 - run[run.length - 1].x1 > 1.1 * h) flush(); run.push(e); }
+      for (const e of cutRow) { if (run.length && e.x0 - run[run.length - 1].x1 > 1.1 * h) flush(); run.push(e); }
       flush(); used.add(d);
     }
     return lines;
