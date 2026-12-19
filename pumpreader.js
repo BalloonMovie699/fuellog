@@ -373,14 +373,26 @@
   // The same reading, using all the phone's processor cores: the finder and each straightening angle of the
   // bar reading run at the same time on helper cores (readerworker.js); the answer is then worked out exactly
   // as readPumpScreen does. If helpers are not available, it falls back to readPumpScreen.
-  let pool = null, photoNo = 0;
-  function helpers() {
-    if (pool !== null) return pool;
-    try {
-      const n = Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
-      pool = Array.from({ length: n }, () => new Worker('readerworker.js'));
-    } catch (e) { pool = false; }
-    return pool;
+  // Adapts to the phone: Safari reports only 2 cores on every iPhone (privacy), so the app measures instead.
+  // It times each reading, tries one helper more or fewer, and keeps the count that was fastest on THIS phone
+  // (remembered on the phone). Pro and budget phones, a hot phone or Low Power Mode all settle on their own best.
+  // Helpers get a copy of the photo at most 3000 px across, to save memory (2000 px lost a borderline real photo in testing; 3000 px reads exactly as full size).
+  let MAXDIM = 3000; const TKEY = 'fuellog.helperTimes';
+  const isIOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+  const maxHelpers = () => isIOS ? 6 : Math.max(1, Math.min(7, (navigator.hardwareConcurrency || 4) - 1));   // iPhones since 2019: 6 cores
+  let pool = [], photoNo = 0, broken = false;
+  function times() { try { return JSON.parse(localStorage.getItem(TKEY)) || {}; } catch (e) { return {}; } }
+  function pickCount() {
+    const t = times(), M = maxHelpers(); let best = 0;
+    for (let n = 1; n <= M; n++) if (t[n] && (!best || t[n] < t[best])) best = n;
+    if (!best) return isIOS ? 3 : M;                              // first photo: a middle guess on a phone
+    if (best < M && !t[best + 1]) return best + 1;                 // one more not tried yet: try it
+    if (best > 1 && !t[best - 1]) return best - 1;                 // one fewer not tried yet: try it
+    return best;
+  }
+  function record(n, ms) {                                         // running average, so it follows the phone's mood
+    const t = times(); t[n] = t[n] ? Math.round(0.7 * t[n] + 0.3 * ms) : Math.round(ms);
+    try { localStorage.setItem(TKEY, JSON.stringify(t)); } catch (e) {}
   }
   function ask(w, msg) {
     return new Promise((res, rej) => {
@@ -390,19 +402,28 @@
     });
   }
   if (typeof document !== 'undefined') window.readPumpScreenFast = async function (img) {
-    const P = helpers(); if (!P || !window.createImageBitmap) return readPumpScreen(img);
+    if (broken || typeof Worker === 'undefined' || !window.createImageBitmap) return readPumpScreen(img);
     try {
-      const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
-      const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').drawImage(img, 0, 0);
+      const t0 = performance.now(), n = window._prHelpers || pickCount(), fresh = pool.length < n;
+      while (pool.length < n) pool.push(new Worker('readerworker.js'));
+      const W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height, k = Math.min(1, MAXDIM / Math.max(W0, H0));
+      const W = Math.round(W0 * k), H = Math.round(H0 * k);
+      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, W, H);
       const bmp = await createImageBitmap(c), id = ++photoNo;
       const jobs = [...(window.FINDER_NET ? ['net'] : []), ...ANGLES], got = new Map();
-      await Promise.all(P.map(async w => {
+      await Promise.all(pool.slice(0, n).map(async w => {
         let sent = false;
         while (jobs.length) { const job = jobs.shift(); got.set(job, await ask(w, { id, bmp: sent ? null : bmp, job })); sent = true; }
       }));
-      return decide({ naturalWidth: W, naturalHeight: H }, got.get('net') || null, ANGLES.flatMap(d => got.get(d)));
-    } catch (e) { return readPumpScreen(img); }
+      const r = decide({ naturalWidth: W, naturalHeight: H }, got.get('net') || null, ANGLES.flatMap(d => got.get(d)));
+      if (!fresh) record(n, performance.now() - t0);               // (a helper's first start-up is not counted)
+      if (r && r.boxes && k < 1) for (const q of Object.values(r.boxes)) if (q) q.forEach(p => { p[0] /= k; p[1] /= k; });
+      return r;
+    } catch (e) { broken = true; return readPumpScreen(img); }
   };
+  window._pr.helpers = { setMax: m => { MAXDIM = m; }, times, pickCount, maxHelpers, reset: () => localStorage.removeItem(TKEY) };   // for testing
+
   function solve(vals, final, all) {
     let best = null;
     for (const T of vals) for (const G of vals) for (const P of vals) {

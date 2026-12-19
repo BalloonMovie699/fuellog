@@ -8,7 +8,7 @@ let photo = null, photoId = 0, netLoaded = false;
 onmessage = async e => {
   const { id, bmp, job } = e.data;
   try {
-    if (bmp) { photo = bmp; photoId = id; }
+    if (bmp) { if (photo && photo.close) photo.close(); photo = bmp; photoId = id; }   // free the last photo's memory
     if (id !== photoId) throw new Error('photo missing');
     let out;
     if (job === 'net') {
