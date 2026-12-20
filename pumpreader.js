@@ -490,7 +490,7 @@
     const agree = (a, b) => a.t.startsWith(b.t) || b.t.startsWith(a.t) || midOne(a.t, b.t) || midOne(b.t, a.t);
     const doubtful = X => (all || vals).some(v => v !== X && !v.guessed && !v.model && v.t.replace('.', '').length >= 3 && sameRow(v, X) && !agree(v, X));
     if (pairs.size === 1 && (doubtful(use[0].T) || doubtful(use[0].G))) return null;
-    if (pairs.size === 1) { const { T, G } = use[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0, boxes: { total: T.quad, gal: G.quad } }; }
+    if (pairs.size === 1) { const { T, G } = use[0]; return { total: T.t, gal: G.t, ppg: (T.v / G.v).toFixed(3), score: 0, unsure: true, boxes: { total: T.quad, gal: G.quad } }; }   // no price to check against: the app asks Luke to confirm
     return null;
   }
   // believable price per gallon for regular to premium (California, 2026); widen if prices move a lot

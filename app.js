@@ -351,11 +351,23 @@ async function readPumpOrReceipt(img) {
       marks = [{ quad: p.boxes.total, label: 'Total $' + p.total }, { quad: p.boxes.gal, label: p.gal + ' gal' }];
       if (current === 'receipt' && !box) drawFramer();
     }
-    $('ocrStatus').textContent = 'Read the pump screen. Check the green boxes match the numbers.';
+    setUnsure(!!p.unsure);
+    $('ocrStatus').textContent = p.unsure
+      ? 'This screen shows no price per gallon, so I could not double-check. Please check the orange numbers match the pump.'
+      : 'Read the pump screen. Check the green boxes match the numbers.';
     check(); return;
   }
   return readWholeReceipt(img);
 }
+// "Please check": numbers read without the price to double-check them are orange until Luke confirms or edits them.
+function setUnsure(on) {
+  for (const id of ['gal', 'total']) $(id).parentElement.classList.toggle('unsure', on);
+  $('confirmRead').hidden = !on;
+}
+function unsureLeft() { return ['gal', 'total'].some(id => $(id).parentElement.classList.contains('unsure')); }
+$('confirmRead').onclick = () => { setUnsure(false); $('ocrStatus').textContent = 'Thanks, numbers confirmed.'; };
+['gal', 'total'].forEach(id => $(id).addEventListener('input', () => {
+  $(id).parentElement.classList.remove('unsure'); if (!unsureLeft()) $('confirmRead').hidden = true; }));
 async function readWholeReceipt(img) {
   $('ocrStatus').textContent = 'Reading the receipt...';
   try {
@@ -499,6 +511,7 @@ async function flush() {
 }
 $('send').onclick = async () => {
   if (!$('odo').value && !$('gal').value && !$('total').value) { $('sendStatus').textContent = 'Nothing to send yet.'; return; }
+  if (unsureLeft()) { $('sendStatus').textContent = 'Please check the orange numbers first, then tap "Numbers match".'; return; }
   const station = $('station').value;
   let notes = $('notes').value.trim();
   if (station === 'Other' && $('stationOther').value.trim()) notes = `Station: ${$('stationOther').value.trim()}` + (notes ? '. ' + notes : '');
@@ -523,7 +536,7 @@ function resetForm() {
   ['odo', 'gal', 'total', 'notes', 'stationOther'].forEach(id => $(id).value = '');
   photos = { receipt: null, dash: null }; crops = []; current = null; box = null; stationFound = false;
   document.querySelectorAll('.tile').forEach(t => t.classList.remove('done'));
-  marks = null; $('framer').hidden = true; $('ocrStatus').textContent = ''; $('check').textContent = '';
+  marks = null; $('framer').hidden = true; $('ocrStatus').textContent = ''; $('check').textContent = ''; setUnsure(false);
   $('station').value = 'Chevron'; $('stationOther').hidden = true; $('stationStatus').textContent = '';
   vehicle = 'Jeep'; drawVehicles();
 }
