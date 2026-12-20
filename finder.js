@@ -7,17 +7,21 @@
   let L = null;
   function weights() {                                    // 8-bit weights -> numbers, once
     if (L) return L; const N = window.FINDER_NET; if (!N) return null; L = {};
+    GRAPH = N._graph || OLD_GRAPH;
     for (const [k, v] of Object.entries(N)) {
+      if (k === '_graph') continue;
       const raw = atob(v.q), w = new Float32Array(raw.length), per = raw.length / v.o;
       for (let i = 0; i < raw.length; i++) { let c = raw.charCodeAt(i); if (c > 127) c -= 256; w[i] = c * v.sc[(i / per) | 0]; }
-      L[k] = { ...v, w, b: Float32Array.from(v.b) };
+      L[k] = { ...v, w, b: Float32Array.from(v.b), act: v.act ?? (v.relu ? 1 : 0), g: v.g || 1, p: v.p ?? (v.k === 3 ? v.d : 0) };
     }
     return L;
   }
   // one convolution layer (3x3 or 1x1, stride, dilation, padding = dilation), channels x height x width.
   // The input is padded once, so every output pixel adds up its 9 taps in one go with no edge checks.
+  const ACTF = [v => v, v => (v < 0 ? 0 : v), v => v * Math.min(6, Math.max(0, v + 3)) / 6, v => Math.min(6, Math.max(0, v + 3)) / 6];
   function conv(x, C, H, W, l) {
-    const { o, k, s, d, relu, w, b } = l, p = k === 3 ? d : 0;
+    if (l.g !== 1 || (l.k !== 1 && l.k !== 3) || (l.k === 1 && (l.s !== 1 || l.p)) || (l.k === 3 && l.p !== l.d) || l.act > 1) return convAny(x, C, H, W, l);
+    const { o, k, s, d, w, b } = l, relu = l.act === 1, p = l.p;
     const OH = Math.floor((H + 2 * p - d * (k - 1) - 1) / s) + 1, OW = Math.floor((W + 2 * p - d * (k - 1) - 1) / s) + 1;
     const PH = H + 2 * p, PW = W + 2 * p;
     let xp = x;
@@ -48,6 +52,34 @@
     }
     return { x: y, C: o, H: OH, W: OW };
   }
+  function convAny(x, C, H, W, l) {                      // grouped / 5x5 / hard-swish layers (MobileNet parts)
+    const { o, k, s, d, p, g, w, b } = l, f = ACTF[l.act], icg = C / g, ocg = o / g;
+    const OH = Math.floor((H + 2 * p - d * (k - 1) - 1) / s) + 1, OW = Math.floor((W + 2 * p - d * (k - 1) - 1) / s) + 1;
+    const y = new Float32Array(o * OH * OW);
+    for (let oc = 0; oc < o; oc++) {
+      const ob = oc * OH * OW, ic0 = ((oc / ocg) | 0) * icg; y.fill(b[oc], ob, ob + OH * OW);
+      for (let j = 0; j < icg; j++) {
+        const ib = (ic0 + j) * H * W, wo = (oc * icg + j) * k * k;
+        for (let ky = 0; ky < k; ky++) for (let kx = 0; kx < k; kx++) {
+          const wv = w[wo + ky * k + kx]; if (!wv) continue;
+          for (let oy = 0; oy < OH; oy++) {
+            const iy = oy * s + ky * d - p; if (iy < 0 || iy >= H) continue;
+            const rb = ib + iy * W, o2 = ob + oy * OW;
+            for (let ox = 0; ox < OW; ox++) { const ix = ox * s + kx * d - p; if (ix >= 0 && ix < W) y[o2 + ox] += wv * x[rb + ix]; }
+          }
+        }
+      }
+      if (l.act) for (let i = ob; i < ob + OH * OW; i++) y[i] = f(y[i]);
+    }
+    return { x: y, C: o, H: OH, W: OW };
+  }
+  function se(t, l1, l2) {                                // squeeze-excite: each channel scaled by a 0..1 weight
+    const { x, C, H, W } = t, N = H * W, m = new Float32Array(C);
+    for (let c = 0; c < C; c++) { let a = 0; for (let i = c * N; i < (c + 1) * N; i++) a += x[i]; m[c] = a / N; }
+    const s = conv(conv(m, C, 1, 1, l1).x, l1.o, 1, 1, l2).x, y = new Float32Array(x.length);
+    for (let c = 0; c < C; c++) for (let i = c * N; i < (c + 1) * N; i++) y[i] = x[i] * s[c];
+    return { x: y, C, H, W };
+  }
   function up(t, H2, W2) {                                // bilinear resize (align_corners = false)
     const { x, C, H, W } = t, y = new Float32Array(C * H2 * W2), sy = H / H2, sx = W / W2;
     for (let yy = 0; yy < H2; yy++) {
@@ -63,14 +95,23 @@
   const cat = (a, b) => { const y = new Float32Array((a.C + b.C) * a.H * a.W); y.set(a.x); y.set(b.x, a.x.length); return { x: y, C: a.C + b.C, H: a.H, W: a.W }; };
   const run = (t, ...names) => names.reduce((t, n) => conv(t.x, t.C, t.H, t.W, L[n]), t);
 
+  // the running order: the old model's is fixed here; newer models carry their own (_graph in findernet.js)
+  let GRAPH = null;
+  const OLD_GRAPH = (() => { const G = [], seq = (x, y, ...ls) => ls.forEach((l, i) => G.push({ op: 'conv', l, x: i ? y + (i - 1) : x, y: i === ls.length - 1 ? y : y + i }));
+    seq('in', 'a', 'e1.0', 'e1.1'); seq('a', 'b', 'e2.0', 'e2.1'); seq('b', 'c', 'e3.0', 'e3.1', 'e3.2'); seq('c', 'd', 'e4.0', 'e4.1', 'e4.2');
+    G.push({ op: 'upcat', a: 'd', b: 'c', y: 'dc' }); seq('dc', 'u', 'u3'); G.push({ op: 'upcat', a: 'u', b: 'b', y: 'ub' }); seq('ub', 'v', 'u2');
+    for (const h of ['hm', 'wh', 'off']) seq('v', h, h + '.0', h + '.1');
+    return G; })();
   function forward(gray, H, W) {
-    let t = { x: gray, C: 1, H, W };
-    const a = run(t, 'e1.0', 'e1.1'), b = run(a, 'e2.0', 'e2.1'), c = run(b, 'e3.0', 'e3.1', 'e3.2'), d = run(c, 'e4.0', 'e4.1', 'e4.2');
-    let u = run(cat(up(d, c.H, c.W), c), 'u3');
-    u = run(cat(up(u, b.H, b.W), b), 'u2');
-    const hm = run(u, 'hm.0', 'hm.1'), wh = run(u, 'wh.0', 'wh.1'), off = run(u, 'off.0', 'off.1');
-    for (let i = 0; i < hm.x.length; i++) hm.x[i] = 1 / (1 + Math.exp(-hm.x[i]));
-    return { hm, wh, off };
+    const T = { in: { x: gray, C: 1, H, W } };
+    for (const s of GRAPH) {
+      if (s.op === 'conv') { const t = T[s.x]; T[s.y] = conv(t.x, t.C, t.H, t.W, L[s.l]); }
+      else if (s.op === 'se') T[s.y] = se(T[s.x], L[s.l1], L[s.l2]);
+      else if (s.op === 'add') { const a = T[s.a], y = Float32Array.from(a.x), bx = T[s.b].x; for (let i = 0; i < y.length; i++) y[i] += bx[i]; T[s.y] = { ...a, x: y }; }
+      else if (s.op === 'upcat') { const b = T[s.b]; T[s.y] = cat(up(T[s.a], b.H, b.W), b); }
+    }
+    const hm = T.hm; for (let i = 0; i < hm.x.length; i++) hm.x[i] = 1 / (1 + Math.exp(-hm.x[i]));
+    return { hm, wh: T.wh, off: T.off };
   }
 
   function peaks({ hm, wh, off }, thr = 0.3) {
@@ -112,7 +153,7 @@
 
   // ---- the same network on the phone's graphics chip (WebGPU), many times faster; same weights, same steps ----
   const CONV = `
-struct P { C: u32, H: u32, W: u32, O: u32, OH: u32, OW: u32, k: u32, s: u32, d: u32, p: u32, relu: u32, z: u32 }
+struct P { C: u32, H: u32, W: u32, O: u32, OH: u32, OW: u32, k: u32, s: u32, d: u32, p: u32, act: u32, g: u32 }
 @group(0) @binding(0) var<uniform> q: P;
 @group(0) @binding(1) var<storage, read> X: array<f32>;
 @group(0) @binding(2) var<storage, read> Wt: array<f32>;
@@ -123,18 +164,22 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   let ox = g.x; let oy = g.y; let oc = g.z;
   if (ox >= q.OW || oy >= q.OH || oc >= q.O) { return; }
   var acc = B[oc];
-  for (var ic = 0u; ic < q.C; ic++) {
+  let icg = q.C / q.g; let ic0 = (oc / (q.O / q.g)) * icg;
+  for (var j = 0u; j < icg; j++) {
+    let ic = ic0 + j;
     for (var ky = 0u; ky < q.k; ky++) {
       let iy = i32(oy * q.s + ky * q.d) - i32(q.p);
       if (iy < 0 || iy >= i32(q.H)) { continue; }
       for (var kx = 0u; kx < q.k; kx++) {
         let ix = i32(ox * q.s + kx * q.d) - i32(q.p);
         if (ix < 0 || ix >= i32(q.W)) { continue; }
-        acc += Wt[((oc * q.C + ic) * q.k + ky) * q.k + kx] * X[(ic * q.H + u32(iy)) * q.W + u32(ix)];
+        acc += Wt[((oc * icg + j) * q.k + ky) * q.k + kx] * X[(ic * q.H + u32(iy)) * q.W + u32(ix)];
       }
     }
   }
-  if (q.relu == 1u && acc < 0.0) { acc = 0.0; }
+  if (q.act == 1u) { acc = max(acc, 0.0); }
+  else if (q.act == 2u) { acc = acc * clamp(acc + 3.0, 0.0, 6.0) / 6.0; }
+  else if (q.act == 3u) { acc = clamp(acc + 3.0, 0.0, 6.0) / 6.0; }
   Y[(oc * q.OH + oy) * q.OW + ox] = acc;
 }`;
   const UPCAT = `
@@ -159,6 +204,21 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   } else { v = Bs[((c - q.Ca) * q.H2 + y) * q.W2 + x]; }
   Y[(c * q.H2 + y) * q.W2 + x] = v;
 }`;
+  const MISC = `
+struct P { C: u32, N: u32, mode: u32, z: u32 }
+@group(0) @binding(0) var<uniform> q: P;
+@group(0) @binding(1) var<storage, read> A: array<f32>;
+@group(0) @binding(2) var<storage, read> Bs: array<f32>;
+@group(0) @binding(3) var<storage, read_write> Y: array<f32>;
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let i = g.x + g.y * 65535u * 64u;
+  if (q.mode == 0u) {                       // mean of each channel (one thread per channel)
+    if (i >= q.C) { return; }
+    var a = 0.0; for (var k = 0u; k < q.N; k++) { a += A[i * q.N + k]; } Y[i] = a / f32(q.N); return; }
+  if (i >= q.C * q.N) { return; }
+  if (q.mode == 1u) { Y[i] = A[i] * Bs[i / q.N]; } else { Y[i] = A[i] + Bs[i]; }   // 1: scale channels, 2: add
+}`;
   let gpu = null;                                         // promise: graphics chip ready, or false (use the processor)
   function gpuInit() {
     if (gpu !== null) return gpu;
@@ -171,7 +231,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
         const buf = (arr, usage) => { const b = dev.createBuffer({ size: Math.max(16, Math.ceil(arr.byteLength / 4) * 4), usage, mappedAtCreation: true });
           new arr.constructor(b.getMappedRange(), 0, arr.length).set(arr); b.unmap(); return b; };
         const Wb = {}; for (const [k, l] of Object.entries(L)) Wb[k] = { w: buf(l.w, U.STORAGE), b: buf(l.b, U.STORAGE) };
-        return { dev, conv: mk(CONV), upcat: mk(UPCAT), buf, Wb };
+        return { dev, conv: mk(CONV), upcat: mk(UPCAT), misc: mk(MISC), buf, Wb };
       } catch (e) { return false; }
     })();
     return gpu;
@@ -183,17 +243,23 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const pass = (pipe, bufs, gx, gy, gz) => {
       const bg = dev.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: bufs.map((b, i) => ({ binding: i, resource: { buffer: b } })) });
       const p = enc.beginComputePass(); p.setPipeline(pipe); p.setBindGroup(0, bg); p.dispatchWorkgroups(gx, gy, gz); p.end(); };
-    const cv = (t, n) => { const l = L[n], k = l.k, pd = k === 3 ? l.d : 0;
+    const cv = (t, n) => { const l = L[n], k = l.k, pd = l.p;
       const OH = Math.floor((t.H + 2 * pd - l.d * (k - 1) - 1) / l.s) + 1, OW = Math.floor((t.W + 2 * pd - l.d * (k - 1) - 1) / l.s) + 1, o = tensor(l.o, OH, OW);
-      pass(G.conv, [uni([t.C, t.H, t.W, l.o, OH, OW, k, l.s, l.d, pd, l.relu ? 1 : 0, 0]), t.b, Wb[n].w, Wb[n].b, o.b], Math.ceil(OW / 8), Math.ceil(OH / 8), l.o);
+      pass(G.conv, [uni([t.C, t.H, t.W, l.o, OH, OW, k, l.s, l.d, pd, l.act, l.g]), t.b, Wb[n].w, Wb[n].b, o.b], Math.ceil(OW / 8), Math.ceil(OH / 8), l.o);
       return o; };
-    const run = (t, ...n) => n.reduce(cv, t);
     const upcat = (a, b) => { const o = tensor(a.C + b.C, b.H, b.W);
       pass(G.upcat, [uni([a.C, a.H, a.W, b.C, b.H, b.W, 0, 0]), a.b, b.b, o.b], Math.ceil(b.W / 8), Math.ceil(b.H / 8), a.C + b.C); return o; };
-    const inp = { b: buf(gray, U.STORAGE), C: 1, H, W }; temps.push(inp.b);
-    const a = run(inp, 'e1.0', 'e1.1'), b = run(a, 'e2.0', 'e2.1'), c = run(b, 'e3.0', 'e3.1', 'e3.2'), d = run(c, 'e4.0', 'e4.1', 'e4.2');
-    let u = run(upcat(d, c), 'u3'); u = run(upcat(u, b), 'u2');
-    const outs = [run(u, 'hm.0', 'hm.1'), run(u, 'wh.0', 'wh.1'), run(u, 'off.0', 'off.1')];
+    const misc = (mode, a, b, C, N, oC, oH, oW) => { const o = tensor(oC, oH, oW), n = Math.ceil((mode ? C * N : C) / 64);
+      pass(G.misc, [uni([C, N, mode, 0]), a.b, b.b, o.b], Math.min(n, 65535), Math.ceil(n / 65535), 1); return o; };
+    const T = { in: { b: buf(gray, U.STORAGE), C: 1, H, W } }; temps.push(T.in.b);
+    for (const s of GRAPH) {
+      if (s.op === 'conv') T[s.y] = cv(T[s.x], s.l);
+      else if (s.op === 'upcat') T[s.y] = upcat(T[s.a], T[s.b]);
+      else if (s.op === 'add') { const a = T[s.a]; T[s.y] = misc(2, a, T[s.b], a.C, a.H * a.W, a.C, a.H, a.W); }
+      else if (s.op === 'se') { const x = T[s.x], m = misc(0, x, x, x.C, x.H * x.W, x.C, 1, 1);
+        const sc = cv(cv(m, s.l1), s.l2); T[s.y] = misc(1, x, sc, x.C, x.H * x.W, x.C, x.H, x.W); }
+    }
+    const outs = [T.hm, T.wh, T.off];
     const reads = outs.map(t => { const n = t.C * t.H * t.W * 4, r = dev.createBuffer({ size: n, usage: U.MAP_READ | U.COPY_DST });
       temps.push(r); enc.copyBufferToBuffer(t.b, 0, r, 0, n); return r; });
     dev.queue.submit([enc.finish()]);
@@ -235,5 +301,5 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     if (G) try { return finish(await forwardGPU(G, gray, SIZE, SIZE), s, b); } catch (e) { gpu = Promise.resolve(false); }
     return finish(forward(gray, SIZE, SIZE), s, b);
   };
-  window._finder = { forward, peaks, rows, weights, gpuInit, forwardGPU, prep };    // for testing
+  window._finder = { forward, peaks, rows, weights, gpuInit, forwardGPU, prep, reload: () => { L = null; gpu = null; } };    // for testing
 })();
